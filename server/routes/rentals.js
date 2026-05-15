@@ -3,6 +3,7 @@ import {
   getAllRentals,
   getDashboard,
   getHistory,
+  getUnpaidRentals,
   getRentalById,
   createRental,
   extendRental,
@@ -16,6 +17,7 @@ const router = Router()
 router.get("/", getAllRentals)
 router.get("/dashboard", getDashboard)
 router.get("/history", getHistory)
+router.get("/unpaid", getUnpaidRentals)
 router.get("/:id", getRentalById)
 router.post("/", createRental)
 router.put("/:id/extend", extendRental)

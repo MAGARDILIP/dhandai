@@ -2,7 +2,9 @@ import { useState, useEffect } from "react"
 import { useLanguage } from "../context/LanguageContext"
 import { getHistory } from "../api/rentalApi"
 import { formatItems, formatINR } from "../utils/items"
-import { Search, ChevronDown, ChevronUp } from "lucide-react"
+import { getSettings } from "../api/settingsApi"
+import { Search, ChevronDown, ChevronUp, FileText } from "lucide-react"
+import LedgerSheet from "../components/LedgerSheet"
 
 export default function HistoryScreen() {
   const { t, language } = useLanguage()
@@ -14,6 +16,14 @@ export default function HistoryScreen() {
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [expanded, setExpanded] = useState(null)
+  const [ledgerRental, setLedgerRental] = useState(null)
+  const [catalog, setCatalog] = useState([])
+
+  useEffect(() => {
+    getSettings().then((res) => {
+      if (res.data.data.itemCatalog) setCatalog(res.data.data.itemCatalog)
+    }).catch(() => {})
+  }, [])
 
   const fetchHistory = async (p = 1) => {
     try {
@@ -108,7 +118,7 @@ export default function HistoryScreen() {
                 </div>
                 {isOpen && (
                   <div style={{ marginTop: "0.75rem", paddingTop: "0.75rem", borderTop: "1px solid var(--color-border)", fontSize: "0.8125rem" }}>
-                    <div style={{ marginBottom: "0.375rem" }}>Items: {formatItems(r.items, language)}</div>
+                    <div style={{ marginBottom: "0.375rem" }}>Items: {formatItems(r.items, language, catalog)}</div>
                     <div style={{ marginBottom: "0.375rem" }}>Paid: <span className="amount-paid">{fmt(r.totalPaid)}</span></div>
                     {r.payments?.length > 0 && (
                       <div style={{ marginTop: "0.375rem" }}>
@@ -120,6 +130,14 @@ export default function HistoryScreen() {
                         ))}
                       </div>
                     )}
+                    
+                    <button 
+                      className="btn btn-outline" 
+                      style={{ width: "100%", marginTop: "0.75rem", padding: "0.5rem" }} 
+                      onClick={(e) => { e.stopPropagation(); setLedgerRental(r); }}
+                    >
+                      <FileText size={16} /> View Detailed Ledger
+                    </button>
                   </div>
                 )}
               </div>
@@ -131,6 +149,16 @@ export default function HistoryScreen() {
             </button>
           )}
         </div>
+      )}
+      
+      {ledgerRental && (
+        <LedgerSheet 
+          rental={ledgerRental} 
+          onClose={() => setLedgerRental(null)} 
+          t={t} 
+          language={language}
+          catalog={catalog}
+        />
       )}
     </div>
   )

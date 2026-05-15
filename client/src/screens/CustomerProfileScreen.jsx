@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom"
 import { useLanguage } from "../context/LanguageContext"
 import { getCustomerById, updateCustomer, deleteCustomer } from "../api/customerApi"
 import { formatItems, formatINR } from "../utils/items"
+import { getSettings } from "../api/settingsApi"
 import { ArrowLeft, Phone, Edit2, Trash2, X, Check } from "lucide-react"
 
 export default function CustomerProfileScreen() {
@@ -15,10 +16,16 @@ export default function CustomerProfileScreen() {
   const [editName, setEditName] = useState("")
   const [editPhone, setEditPhone] = useState("")
   const [showDelete, setShowDelete] = useState(false)
+  const [deleteError, setDeleteError] = useState("")
+  const [updateError, setUpdateError] = useState("")
   const [tab, setTab] = useState("active")
+  const [catalog, setCatalog] = useState([])
 
   useEffect(() => {
     fetchCustomer()
+    getSettings().then((res) => {
+      if (res.data.data.itemCatalog) setCatalog(res.data.data.itemCatalog)
+    }).catch(() => {})
   }, [id])
 
   const fetchCustomer = async () => {
@@ -35,20 +42,28 @@ export default function CustomerProfileScreen() {
 
   const handleUpdate = async () => {
     try {
+      setUpdateError("")
       await updateCustomer(id, { name: editName, phone: editPhone })
       setEditing(false)
       fetchCustomer()
     } catch (err) {
-      alert(err.response?.data?.message || "Update failed")
+      const msg = err.response?.data?.message || "Update failed"
+      if (msg.toLowerCase().includes("phone number already exists") || msg.toLowerCase().includes("duplicate")) {
+        setUpdateError(t("error.duplicatePhone") || msg)
+      } else {
+        setUpdateError(msg)
+      }
     }
   }
 
   const handleDelete = async () => {
     try {
+      setDeleteError("")
       await deleteCustomer(id)
       navigate("/customers", { replace: true })
     } catch (err) {
-      alert(err.response?.data?.message || "Cannot delete")
+      setDeleteError(err.response?.data?.message || "Cannot delete")
+      setShowDelete(false)
     }
   }
 
@@ -92,6 +107,9 @@ export default function CustomerProfileScreen() {
           )}
         </div>
       </div>
+      {updateError && (
+        <p style={{ color: "var(--color-danger)", fontSize: "0.8125rem", marginBottom: "0.75rem" }}>{updateError}</p>
+      )}
 
       {/* Summary */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.5rem", marginBottom: "1.25rem" }}>
@@ -135,7 +153,7 @@ export default function CustomerProfileScreen() {
           {(tab === "active" ? activeRentals : historyRentals).map((r) => (
             <div key={r._id} className="card" style={{ fontSize: "0.875rem" }}>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "0.375rem" }}>
-                <span style={{ fontWeight: 600 }}>{formatItems(r.items, language)}</span>
+                <span style={{ fontWeight: 600 }}>{formatItems(r.items, language, catalog)}</span>
                 <span className={`status-chip status-${r.status === "returned" ? "returned" : "active"}`}>{r.status}</span>
               </div>
               <div style={{ color: "var(--color-text-muted)", fontSize: "0.8125rem" }}>
@@ -150,14 +168,36 @@ export default function CustomerProfileScreen() {
       )}
 
       {/* Delete */}
-      <button
-        className="btn btn-outline"
-        onClick={() => setShowDelete(true)}
-        style={{ width: "100%", marginTop: "2rem", color: "var(--color-danger)", borderColor: "var(--color-danger)" }}
-        disabled={activeRentals.length > 0}
-      >
-        <Trash2 size={16} /> {t("action.delete")} {activeRentals.length > 0 && `(${activeRentals.length} active)`}
-      </button>
+      {deleteError && (
+        <p style={{ color: "var(--color-danger)", fontSize: "0.8125rem", marginTop: "1rem", textAlign: "center" }}>{deleteError}</p>
+      )}
+      {(() => {
+        const totalRentals = activeRentals.length + historyRentals.length
+        const canDelete = totalRentals === 0
+        let deleteReason = ""
+        if (activeRentals.length > 0) {
+          deleteReason = `${t("customer.deleteBlockedActive") || "Cannot delete"} — ${activeRentals.length} ${t("nav.active").toLowerCase()}`
+        } else if (historyRentals.length > 0) {
+          deleteReason = t("customer.deleteBlockedHistory") || `Cannot delete — customer has ${historyRentals.length} rental record(s)`
+        }
+        return (
+          <>
+            <button
+              className="btn btn-outline"
+              onClick={() => setShowDelete(true)}
+              style={{ width: "100%", marginTop: "2rem", color: "var(--color-danger)", borderColor: "var(--color-danger)", opacity: canDelete ? 1 : 0.5 }}
+              disabled={!canDelete}
+            >
+              <Trash2 size={16} /> {t("action.delete")}
+            </button>
+            {!canDelete && (
+              <p style={{ textAlign: "center", fontSize: "0.75rem", color: "var(--color-text-muted)", marginTop: "0.5rem" }}>
+                {deleteReason}
+              </p>
+            )}
+          </>
+        )
+      })()}
 
       {/* Delete Confirm */}
       {showDelete && (
@@ -165,7 +205,7 @@ export default function CustomerProfileScreen() {
           <div className="dialog-content" onClick={(e) => e.stopPropagation()}>
             <h3 style={{ fontWeight: 700, marginBottom: "0.75rem" }}>{t("action.confirm")}</h3>
             <p style={{ fontSize: "0.875rem", color: "var(--color-text-secondary)", marginBottom: "1.25rem" }}>
-              Delete {customer.name}?
+              {t("customer.deleteConfirm") || "Delete"} {customer.name}?
             </p>
             <div style={{ display: "flex", gap: "0.75rem" }}>
               <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => setShowDelete(false)}>{t("action.cancel")}</button>

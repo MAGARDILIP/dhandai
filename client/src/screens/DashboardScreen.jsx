@@ -1,10 +1,11 @@
 import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { useLanguage } from "../context/LanguageContext"
-import { getDashboard } from "../api/rentalApi"
+import { getDashboard, getUnpaidRentals, addPayment } from "../api/rentalApi"
 import { getPendingReminders, markReminderSent, getWhatsAppUrl } from "../api/reminderApi"
 import { formatINR, formatItems } from "../utils/items"
-import { AlertTriangle, Clock, CalendarCheck, Package, TrendingUp, IndianRupee, Bell, BarChart2, Phone, MessageCircle, Settings, ChevronDown, ChevronUp } from "lucide-react"
+import { getSettings } from "../api/settingsApi"
+import { AlertTriangle, Clock, CalendarCheck, Package, TrendingUp, IndianRupee, Bell, BarChart2, Phone, MessageCircle, Settings, ChevronDown, ChevronUp, Wallet, CreditCard } from "lucide-react"
 
 export default function DashboardScreen() {
   const { t, language } = useLanguage()
@@ -14,9 +15,20 @@ export default function DashboardScreen() {
   const [showReminders, setShowReminders] = useState(false)
   const [pending, setPending] = useState([])
   const [pendingLoading, setPendingLoading] = useState(false)
+  const [showUnpaid, setShowUnpaid] = useState(false)
+  const [unpaidData, setUnpaidData] = useState(null)
+  const [unpaidLoading, setUnpaidLoading] = useState(false)
+  const [expandedCustomer, setExpandedCustomer] = useState(null)
+  const [payingRental, setPayingRental] = useState(null)
+  const [payAmount, setPayAmount] = useState("")
+  const [payLoading, setPayLoading] = useState(false)
+  const [catalog, setCatalog] = useState([])
 
   useEffect(() => {
     getDashboard().then((res) => setData(res.data.data)).catch(console.error).finally(() => setLoading(false))
+    getSettings().then((res) => {
+      if (res.data.data.itemCatalog) setCatalog(res.data.data.itemCatalog)
+    }).catch(() => {})
   }, [])
 
   const fmt = formatINR
@@ -34,7 +46,7 @@ export default function DashboardScreen() {
 
   const handleWhatsApp = async (rentalId, phone) => {
     try {
-      const res = await getWhatsAppUrl(rentalId, language)
+      const res = await getWhatsAppUrl(rentalId)
       window.open(res.data.data.url, "_blank")
       // Mark as sent
       await markReminderSent(rentalId)
@@ -45,6 +57,35 @@ export default function DashboardScreen() {
     } catch {
       window.open(`https://wa.me/91${phone}`, "_blank")
     }
+  }
+
+  const handleShowUnpaid = async () => {
+    if (showUnpaid) { setShowUnpaid(false); return }
+    setUnpaidLoading(true)
+    try {
+      const res = await getUnpaidRentals()
+      setUnpaidData(res.data.data)
+    } catch (err) { console.error(err) }
+    setUnpaidLoading(false)
+    setShowUnpaid(true)
+  }
+
+  const handleQuickPay = async (rentalId) => {
+    const amt = parseInt(payAmount)
+    if (!amt || amt <= 0) return
+    setPayLoading(true)
+    try {
+      await addPayment(rentalId, { amount: amt, note: "Quick payment from dashboard" })
+      setPayingRental(null)
+      setPayAmount("")
+      // Refresh unpaid data
+      const res = await getUnpaidRentals()
+      setUnpaidData(res.data.data)
+      // Refresh dashboard too
+      const dashRes = await getDashboard()
+      setData(dashRes.data.data)
+    } catch (err) { console.error(err) }
+    setPayLoading(false)
   }
 
   if (loading) return <div className="spinner-center"><div className="spinner" /></div>
@@ -98,6 +139,112 @@ export default function DashboardScreen() {
         </div>
       </div>
 
+      {/* Unpaid Customers Button */}
+      <button
+        className="btn btn-outline"
+        style={{ width: "100%", marginBottom: "0.75rem", color: "var(--color-danger)", borderColor: "var(--color-danger)" }}
+        onClick={handleShowUnpaid}
+      >
+        <Wallet size={16} />
+        {showUnpaid ? t("dashboard.hideUnpaid") || "Hide Unpaid" : t("dashboard.showUnpaid") || "Unpaid Customers"}
+        {showUnpaid ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+      </button>
+
+      {/* Unpaid Customers List */}
+      {showUnpaid && (
+        <div style={{ marginBottom: "1.25rem" }}>
+          {unpaidLoading ? (
+            <div className="spinner-center"><div className="spinner" /></div>
+          ) : !unpaidData || unpaidData.customers.length === 0 ? (
+            <div className="card" style={{ textAlign: "center", padding: "1.5rem", color: "var(--color-success)" }}>
+              ✅ {t("dashboard.allPaid") || "All customers are fully paid!"}
+            </div>
+          ) : (
+            <>
+              <div className="card" style={{ textAlign: "center", marginBottom: "0.75rem", padding: "0.625rem" }}>
+                <span style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)" }}>{t("dashboard.totalUnpaid") || "Total Unpaid"}: </span>
+                <span style={{ fontSize: "1.125rem", fontWeight: 700, color: "var(--color-danger)" }}>{fmt(unpaidData.totalUnpaidAmount)}</span>
+                <span style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)" }}> ({unpaidData.totalCustomers} {t("nav.customers")?.toLowerCase()})</span>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                {unpaidData.customers.map((c) => (
+                  <div key={c.customer._id} className="card" style={{ borderLeft: "3px solid var(--color-danger)" }}>
+                    <div
+                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
+                      onClick={() => setExpandedCustomer(expandedCustomer === c.customer._id ? null : c.customer._id)}
+                    >
+                      <div>
+                        <span style={{ fontWeight: 600 }}>{c.customer.name}</span>
+                        <span style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", marginLeft: "0.5rem" }}>{c.customer.phone}</span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                        <span className="amount-remaining">{fmt(c.totalUnpaid)}</span>
+                        {expandedCustomer === c.customer._id ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      </div>
+                    </div>
+
+                    {/* Expanded: individual rentals */}
+                    {expandedCustomer === c.customer._id && (
+                      <div style={{ marginTop: "0.75rem", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                        {c.rentals.map((r) => (
+                          <div key={r.rentalId} style={{
+                            background: "var(--color-surface)", borderRadius: "0.375rem", padding: "0.625rem",
+                            fontSize: "0.8125rem",
+                          }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "0.25rem" }}>
+                              <span>{formatItems(r.items, language, catalog)}</span>
+                              <span className={`status-chip ${r.status === "returned" ? "status-returned" : "status-active"}`} style={{ fontSize: "0.6875rem" }}>
+                                {r.status === "returned" ? t("nav.history") : t("nav.active")}
+                              </span>
+                            </div>
+                            <div style={{ display: "flex", justifyContent: "space-between", color: "var(--color-text-muted)", fontSize: "0.75rem" }}>
+                              <span>{new Date(r.startDate).toLocaleDateString("en-IN")}</span>
+                              <span>{t("customer.totalPaid")}: {fmt(r.totalPaid)} / {fmt(r.amount)}</span>
+                            </div>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.375rem" }}>
+                              <span style={{ fontWeight: 700, color: "var(--color-danger)" }}>{t("payment.remaining")}: {fmt(r.remaining)}</span>
+                              {payingRental === r.rentalId ? (
+                                <div style={{ display: "flex", gap: "0.25rem", alignItems: "center" }}>
+                                  <input
+                                    className="input" inputMode="numeric" placeholder="₹"
+                                    value={payAmount} onChange={(e) => setPayAmount(e.target.value.replace(/\D/g, ""))}
+                                    style={{ width: "5rem", padding: "0.25rem 0.5rem", fontSize: "0.8125rem" }}
+                                    autoFocus
+                                  />
+                                  <button className="btn btn-primary btn-sm" style={{ padding: "0.25rem 0.5rem" }}
+                                    onClick={() => handleQuickPay(r.rentalId)} disabled={payLoading}>
+                                    {payLoading ? "..." : "✓"}
+                                  </button>
+                                  <button className="btn btn-outline btn-sm" style={{ padding: "0.25rem 0.5rem" }}
+                                    onClick={() => { setPayingRental(null); setPayAmount("") }}>✕</button>
+                                </div>
+                              ) : (
+                                <button className="btn btn-outline btn-sm" style={{ padding: "0.25rem 0.5rem" }}
+                                  onClick={() => { setPayingRental(r.rentalId); setPayAmount("") }}>
+                                  <CreditCard size={12} /> {t("payment.addPayment")}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                        <div style={{ display: "flex", gap: "0.375rem" }}>
+                          <a href={`tel:${c.customer.phone}`} className="btn btn-outline btn-sm" style={{ flex: 1 }}>
+                            <Phone size={14} /> {t("action.call")}
+                          </a>
+                          <button onClick={() => handleWhatsApp(c.rentals[0]?.rentalId, c.customer.phone)} className="btn btn-outline btn-sm" style={{ flex: 1 }}>
+                            <MessageCircle size={14} /> WA
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* WhatsApp Reminders Button */}
       <button className="btn btn-primary" style={{ width: "100%", marginBottom: "0.75rem" }} onClick={handleShowReminders}>
         <MessageCircle size={16} />
@@ -131,7 +278,7 @@ export default function DashboardScreen() {
                     <span className="amount-remaining">{fmt(p.remaining)}</span>
                   </div>
                   <div style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)", marginBottom: "0.5rem" }}>
-                    {formatItems(p.items, language)}
+                    {formatItems(p.items, language, catalog)}
                   </div>
                   <div style={{ display: "flex", gap: "0.375rem" }}>
                     <a href={`tel:${p.customer.phone}`} className="btn btn-outline btn-sm">

@@ -128,7 +128,12 @@ function AddCustomerSheet({ onClose, onAdded, t }) {
       await createCustomer({ name: name.trim(), phone })
       onAdded()
     } catch (err) {
-      setError(err.response?.data?.message || "Failed")
+      const msg = err.response?.data?.message || "Failed"
+      if (msg.toLowerCase().includes("phone number already exists") || msg.toLowerCase().includes("duplicate")) {
+        setError(t("error.duplicatePhone") || msg)
+      } else {
+        setError(msg)
+      }
     }
     setLoading(false)
   }

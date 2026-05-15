@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react"
 import { useLanguage } from "../context/LanguageContext"
-import { getMonthlyReport, downloadMonthlyCSV } from "../api/reportApi"
+import { getMonthlyReport, downloadMonthlyPDF } from "../api/reportApi"
 import { getItemName, formatINR } from "../utils/items"
-import { Download, TrendingUp, Users, Package, IndianRupee } from "lucide-react"
+import { getSettings } from "../api/settingsApi"
+import { Download, TrendingUp, Users, Package, IndianRupee, FileText } from "lucide-react"
 
 export default function ReportsScreen() {
   const { t, language } = useLanguage()
@@ -11,6 +12,16 @@ export default function ReportsScreen() {
   const [year, setYear] = useState(now.getFullYear())
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [downloading, setDownloading] = useState("")
+  const [error, setError] = useState("")
+  const [catalog, setCatalog] = useState([])
+
+  useEffect(() => {
+    getSettings().then((res) => {
+      const data = res.data.data
+      if (data.itemCatalog) setCatalog(data.itemCatalog)
+    }).catch(() => {})
+  }, [])
 
   useEffect(() => {
     setLoading(true)
@@ -22,16 +33,19 @@ export default function ReportsScreen() {
 
   const fmt = formatINR
 
-  const handleDownload = async () => {
+  const handleDownloadPDF = async () => {
+    setDownloading("pdf")
+    setError("")
     try {
-      const res = await downloadMonthlyCSV(month, year)
-      const url = window.URL.createObjectURL(new Blob([res.data]))
+      const res = await downloadMonthlyPDF(month, year, language)
+      const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/pdf" }))
       const a = document.createElement("a")
       a.href = url
-      a.download = `dhanadai_report_${year}_${String(month).padStart(2, "0")}.csv`
+      a.download = `dhanadai_report_${year}_${String(month).padStart(2, "0")}.pdf`
       a.click()
       window.URL.revokeObjectURL(url)
-    } catch { alert("Download failed") }
+    } catch { setError(t("error.network") || "Download failed") }
+    setDownloading("")
   }
 
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -55,10 +69,10 @@ export default function ReportsScreen() {
           {/* Summary Cards */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", marginBottom: "1.25rem" }}>
             {[
-              { icon: Package, label: "Rentals", value: data.totalRentals, color: "var(--color-info)" },
-              { icon: TrendingUp, label: "Earnings", value: fmt(data.totalEarnings), color: "var(--color-success)" },
-              { icon: IndianRupee, label: "Collected", value: fmt(data.totalCollected), color: "var(--color-primary)" },
-              { icon: IndianRupee, label: "Outstanding", value: fmt(data.totalOutstanding), color: "var(--color-danger)" },
+              { icon: Package, label: t("report.rentals") || "Rentals", value: data.totalRentals, color: "var(--color-info)" },
+              { icon: TrendingUp, label: t("report.earnings") || "Earnings", value: fmt(data.totalEarnings), color: "var(--color-success)" },
+              { icon: IndianRupee, label: t("report.collected") || "Collected", value: fmt(data.totalCollected), color: "var(--color-primary)" },
+              { icon: IndianRupee, label: t("report.outstanding") || "Outstanding", value: fmt(data.totalOutstanding), color: "var(--color-danger)" },
             ].map((c) => (
               <div key={c.label} className="card" style={{ textAlign: "center", padding: "0.875rem" }}>
                 <c.icon size={20} color={c.color} style={{ margin: "0 auto 0.375rem" }} />
@@ -71,7 +85,7 @@ export default function ReportsScreen() {
           {/* Item Breakdown */}
           {data.itemBreakdown?.length > 0 && (
             <div style={{ marginBottom: "1.25rem" }}>
-              <h3 style={{ fontSize: "0.9375rem", fontWeight: 700, marginBottom: "0.5rem" }}>Item Breakdown</h3>
+              <h3 style={{ fontSize: "0.9375rem", fontWeight: 700, marginBottom: "0.5rem" }}>{t("report.itemBreakdown") || "Item Breakdown"}</h3>
               <div className="card" style={{ padding: "0" }}>
                 {data.itemBreakdown.map((item, i) => (
                   <div key={item.itemId} style={{
@@ -79,7 +93,7 @@ export default function ReportsScreen() {
                     borderBottom: i < data.itemBreakdown.length - 1 ? "1px solid var(--color-border)" : "none",
                     fontSize: "0.875rem",
                   }}>
-                    <span>{getItemName(item.itemId, language)} <span style={{ color: "var(--color-text-muted)" }}>×{item.totalQty}</span></span>
+                    <span>{getItemName(item.itemId, language, catalog)} <span style={{ color: "var(--color-text-muted)" }}>×{item.totalQty}</span></span>
                     <span style={{ fontWeight: 600 }}>{fmt(item.totalRevenue)}</span>
                   </div>
                 ))}
@@ -90,7 +104,7 @@ export default function ReportsScreen() {
           {/* Top Customers */}
           {data.topCustomers?.length > 0 && (
             <div style={{ marginBottom: "1.25rem" }}>
-              <h3 style={{ fontSize: "0.9375rem", fontWeight: 700, marginBottom: "0.5rem" }}>Top Customers</h3>
+              <h3 style={{ fontSize: "0.9375rem", fontWeight: 700, marginBottom: "0.5rem" }}>{t("report.topCustomers") || "Top Customers"}</h3>
               <div className="card" style={{ padding: "0" }}>
                 {data.topCustomers.map((c, i) => (
                   <div key={i} style={{
@@ -104,7 +118,7 @@ export default function ReportsScreen() {
                     </div>
                     <div style={{ textAlign: "right" }}>
                       <div style={{ fontWeight: 600 }}>{fmt(c.totalBusiness)}</div>
-                      <div style={{ fontSize: "0.75rem", color: "var(--color-success)" }}>Paid: {fmt(c.totalPaid)}</div>
+                      <div style={{ fontSize: "0.75rem", color: "var(--color-success)" }}>{t("customer.totalPaid")}: {fmt(c.totalPaid)}</div>
                     </div>
                   </div>
                 ))}
@@ -112,13 +126,18 @@ export default function ReportsScreen() {
             </div>
           )}
 
-          {/* Download */}
-          <button className="btn btn-primary" style={{ width: "100%" }} onClick={handleDownload}>
-            <Download size={16} /> {t("report.downloadCsv")}
+          {/* Error */}
+          {error && <p style={{ color: "var(--color-danger)", fontSize: "0.8125rem", marginBottom: "0.75rem", textAlign: "center" }}>{error}</p>}
+
+          {/* Download Buttons */}
+          <button className="btn btn-primary" style={{ width: "100%", marginBottom: "0.5rem" }} onClick={handleDownloadPDF} disabled={!!downloading}>
+            <FileText size={16} />
+            {downloading === "pdf" ? "..." : t("report.downloadPdf") || "Download PDF"}
           </button>
+
         </>
       ) : (
-        <div className="card" style={{ textAlign: "center", padding: "2rem", color: "var(--color-text-muted)" }}>No data for this month</div>
+        <div className="card" style={{ textAlign: "center", padding: "2rem", color: "var(--color-text-muted)" }}>{t("report.noData") || "No data for this month"}</div>
       )}
     </div>
   )

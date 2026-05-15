@@ -1,9 +1,9 @@
 import { Router } from "express"
-import { getMonthlyReport, getMonthlyCSV } from "../controllers/reportController.js"
+import { getMonthlyReport, getMonthlyPDF } from "../controllers/reportController.js"
 
 const router = Router()
 
 router.get("/monthly", getMonthlyReport)
-router.get("/monthly/csv", getMonthlyCSV)
+router.get("/monthly/pdf", getMonthlyPDF)
 
 export default router

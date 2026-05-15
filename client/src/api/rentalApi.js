@@ -5,10 +5,11 @@ export const getAllRentals = (status) =>
 export const getDashboard = () => api.get("/rentals/dashboard")
 export const getHistory = (params = {}) =>
   api.get("/rentals/history", { params })
+export const getUnpaidRentals = () => api.get("/rentals/unpaid")
 export const getRentalById = (id) => api.get(`/rentals/${id}`)
 export const createRental = (data) => api.post("/rentals", data)
-export const extendRental = (id, newReturnDate) =>
-  api.put(`/rentals/${id}/extend`, { newReturnDate })
+export const extendRental = (id, payload) =>
+  api.put(`/rentals/${id}/extend`, payload)
 export const returnRental = (id, data) =>
   api.put(`/rentals/${id}/return`, data)
 

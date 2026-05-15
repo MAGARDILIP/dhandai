@@ -1,52 +1,119 @@
 import { DEFAULT_ITEMS } from "./calculations.js"
 import { getRemaining } from "./calculations.js"
-import { getDaysLeft } from "./dateUtils.js"
 import { format } from "date-fns"
 
 /**
+ * Get item name from catalog or fallback to DEFAULT_ITEMS
+ */
+function getNameFromCatalog(itemId, lang, catalog) {
+  const catItem = catalog?.find((i) => i.itemId === itemId)
+  if (catItem) {
+    if (lang === "mr" && catItem.nameMr) return catItem.nameMr
+    if (lang === "hi" && catItem.nameHi) return catItem.nameHi
+    return catItem.nameEn
+  }
+  const defItem = DEFAULT_ITEMS.find((x) => x.id === itemId)
+  if (defItem) {
+    if (lang === "mr") return defItem.nameMr
+    if (lang === "hi") return defItem.nameHi
+    return defItem.nameEn
+  }
+  return itemId
+}
+
+/**
  * Build WhatsApp message for a rental reminder
+ * Sends in ALL 3 languages: Marathi -> Hindi -> English
  * @param {Object} rental - Rental document (populated with customerId)
  * @param {Object} customer - Customer { name, phone }
  * @param {String} type - "1day" | "duedate" | "overdue"
- * @param {String} lang - "mr" | "hi" | "en"
+ * @param {Array} catalog - itemCatalog from settings (optional)
  * @returns {String} message text
  */
-export function buildWhatsAppMessage(rental, customer, type, lang = "mr") {
-  const itemsList = rental.items
+export function buildWhatsAppMessage(rental, customer, type, catalog = []) {
+  const unreturnedItems = rental.items.filter((i) => (i.qty - (i.returnedQty || 0)) > 0)
+
+  const itemsMr = unreturnedItems
     .map((i) => {
-      const item = DEFAULT_ITEMS.find((x) => x.id === i.itemId)
-      const name = lang === "mr" ? item?.nameMr : lang === "hi" ? item?.nameHi : item?.nameEn
-      return `${name || i.itemId} ×${i.qty}`
+      const name = getNameFromCatalog(i.itemId, "mr", catalog)
+      const qty = i.qty - (i.returnedQty || 0)
+      const dueDate = format(new Date(i.expectedReturnDate || rental.expectedReturnDate), "dd/MM/yyyy")
+      return `- ${name} x${qty} (परत: ${dueDate})`
     })
-    .join(", ")
+    .join("\n")
+
+  const itemsHi = unreturnedItems
+    .map((i) => {
+      const name = getNameFromCatalog(i.itemId, "hi", catalog)
+      const qty = i.qty - (i.returnedQty || 0)
+      const dueDate = format(new Date(i.expectedReturnDate || rental.expectedReturnDate), "dd/MM/yyyy")
+      return `- ${name} x${qty} (वापसी: ${dueDate})`
+    })
+    .join("\n")
+
+  const itemsEn = unreturnedItems
+    .map((i) => {
+      const name = getNameFromCatalog(i.itemId, "en", catalog)
+      const qty = i.qty - (i.returnedQty || 0)
+      const dueDate = format(new Date(i.expectedReturnDate || rental.expectedReturnDate), "dd/MM/yyyy")
+      return `- ${name} x${qty} (Due: ${dueDate})`
+    })
+    .join("\n")
 
   const remaining = getRemaining(
     rental.finalAmount || rental.estimatedAmount,
     rental.payments
   )
 
-  const returnDateStr = format(new Date(rental.expectedReturnDate), "dd/MM/yyyy")
-  const daysOverdue = Math.abs(getDaysLeft(rental.expectedReturnDate))
-
-  const templates = {
-    mr: {
-      "1day": `🙏 नमस्कार ${customer.name},\n\nधनदाई सेंट्रिंगचे सामान:\n📦 ${itemsList}\n\n📅 उद्या ${returnDateStr} ला परत करायचे आहे.\n💰 बाकी रक्कम: ₹${remaining}\n\nकृपया वेळेवर परत करा.\nधन्यवाद! 🙏`,
-      "duedate": `🙏 नमस्कार ${customer.name},\n\nधनदाई सेंट्रिंगचे सामान:\n📦 ${itemsList}\n\n📅 आज ${returnDateStr} ला परत करायचे आहे.\n💰 बाकी रक्कम: ₹${remaining}\n\nकृपया आजच परत करा.\nधन्यवाद! 🙏`,
-      "overdue": `⚠️ नमस्कार ${customer.name},\n\nधनदाई सेंट्रिंगचे सामान:\n📦 ${itemsList}\n\n⏰ ${daysOverdue} दिवसांपासून थकबाकी आहे!\n💰 एकूण बाकी: ₹${remaining}\n\nकृपया तातडीने परत करा.\nधन्यवाद! 🙏`,
-    },
-    hi: {
-      "1day": `🙏 नमस्ते ${customer.name},\n\nधनदाई सेंट्रिंग का सामान:\n📦 ${itemsList}\n\n📅 कल ${returnDateStr} को वापस करना है.\n💰 बकाया राशि: ₹${remaining}\n\nकृपया समय पर वापस करें.\nधन्यवाद! 🙏`,
-      "duedate": `🙏 नमस्ते ${customer.name},\n\nधनदाई सेंट्रिंग का सामान:\n📦 ${itemsList}\n\n📅 आज ${returnDateStr} को वापस करना है.\n💰 बकाया राशि: ₹${remaining}\n\nकृपया आज ही वापस करें.\nधन्यवाद! 🙏`,
-      "overdue": `⚠️ नमस्ते ${customer.name},\n\nधनदाई सेंट्रिंग का सामान:\n📦 ${itemsList}\n\n⏰ ${daysOverdue} दिन से बकाया है!\n💰 कुल बकाया: ₹${remaining}\n\nकृपया तुरंत वापस करें.\nधन्यवाद! 🙏`,
-    },
-    en: {
-      "1day": `Hi ${customer.name},\n\nDhanadai Centering items:\n📦 ${itemsList}\n\n📅 Due tomorrow ${returnDateStr}.\n💰 Balance: ₹${remaining}\n\nPlease return on time.\nThank you! 🙏`,
-      "duedate": `Hi ${customer.name},\n\nDhanadai Centering items:\n📦 ${itemsList}\n\n📅 Due today ${returnDateStr}.\n💰 Balance: ₹${remaining}\n\nPlease return today.\nThank you! 🙏`,
-      "overdue": `⚠️ Hi ${customer.name},\n\nDhanadai Centering items:\n📦 ${itemsList}\n\n⏰ ${daysOverdue} days overdue!\n💰 Balance: ₹${remaining}\n\nPlease return immediately.\nThank you! 🙏`,
-    },
+  const actionMr = {
+    "1day": "कृपया वेळेवर परत करा.",
+    "duedate": "कृपया आजच परत करा.",
+    "overdue": "काही सामान थकबाकी आहे!\nकृपया तात्काळ परत करा.",
   }
 
-  return templates[lang]?.[type] || templates["en"][type]
+  const actionHi = {
+    "1day": "कृपया समय पर वापस करें.",
+    "duedate": "कृपया आज ही वापस करें.",
+    "overdue": "कुछ सामान बकाया है!\nकृपया तुरंत वापस करें.",
+  }
+
+  const actionEn = {
+    "1day": "Please return on time.",
+    "duedate": "Please return today.",
+    "overdue": "Some items are overdue!\nPlease return immediately.",
+  }
+
+  const urgentTag = type === "overdue" ? "[URGENT] " : ""
+
+  const message = [
+    `${urgentTag}नमस्कार ${customer.name},`,
+    ``,
+    `सामान (धनदाई सेंट्रिंग):`,
+    itemsMr,
+    ``,
+    `बाकी रक्कम: Rs.${remaining}`,
+    actionMr[type],
+    ``,
+    `---`,
+    ``,
+    `सामान:`,
+    itemsHi,
+    ``,
+    `बकाया राशि: Rs.${remaining}`,
+    actionHi[type],
+    ``,
+    `---`,
+    ``,
+    `Items:`,
+    itemsEn,
+    ``,
+    `Balance: Rs.${remaining}`,
+    actionEn[type],
+    ``,
+    `धन्यवाद! - धनदाई सेंट्रिंग`,
+  ].join("\n")
+
+  return message
 }
 
 /**

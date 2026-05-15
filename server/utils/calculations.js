@@ -46,17 +46,27 @@ export function calcDays(startDate, returnDate) {
 
 /**
  * Calculate estimated rent based on items, dates, and rates
- * @param {Array} items - [{itemId, qty}]
+ * If globalActualDate is provided (e.g., final return), it forces that date.
+ * Otherwise, it calculates live estimate using max(now, item.expectedReturnDate).
+ * @param {Array} items - [{itemId, qty, expectedReturnDate}]
  * @param {Date} startDate
- * @param {Date} returnDate
+ * @param {Date|null} globalActualDate
  * @param {Array} customRates - [{itemId, rate}] from Settings
  * @returns {Number} total estimated rent
  */
-export function calcEstimatedRent(items, startDate, returnDate, customRates = []) {
-  const days = calcDays(startDate, returnDate)
+export function calcEstimatedRent(items, startDate, globalActualDate = null, customRates = []) {
   const rateMap = buildRateMap(customRates)
-  return items.reduce((sum, { itemId, qty }) => {
-    return sum + (rateMap[itemId] || 0) * qty * days
+  const now = new Date()
+  return items.reduce((sum, item) => {
+    let targetDate;
+    if (globalActualDate) {
+      targetDate = globalActualDate;
+    } else {
+      const itemExpected = item.expectedReturnDate ? new Date(item.expectedReturnDate) : now;
+      targetDate = now > itemExpected ? now : itemExpected;
+    }
+    const days = calcDays(startDate, targetDate)
+    return sum + (rateMap[item.itemId] || 0) * item.qty * days
   }, 0)
 }
 
@@ -79,4 +89,59 @@ export function getTotalPaid(payments = []) {
  */
 export function getRemaining(amount, payments = []) {
   return Math.max(0, amount - getTotalPaid(payments))
+}
+
+/**
+ * Calculate total rent for a rental with partial returns.
+ * Each returnHistory entry records items returned on a specific date.
+ * Cost = sum of (each return batch: qty × days_out × rate) + (still out items: qty × days_so_far × rate)
+ *
+ * @param {Array} items - [{itemId, qty, returnedQty}] original items
+ * @param {Date} startDate
+ * @param {Array} returnHistory - [{date, items: [{itemId, qty}]}]
+ * @param {Date|null} finalReturnDate - if fully returned, the last return date; else today for estimate
+ * @param {Array} customRates - [{itemId, rate}] from Settings
+ * @returns {Number} total rent
+ */
+export function calcPartialReturnAmount(items, startDate, returnHistory = [], finalReturnDate = null, customRates = []) {
+  const rateMap = buildRateMap(customRates)
+  let total = 0
+
+  // Track how many of each item have been accounted for (returned in batches)
+  const accounted = {} // itemId -> qty already returned
+  for (const item of items) {
+    accounted[item.itemId] = 0
+  }
+
+  // Process each return event (sorted by date)
+  const sortedReturns = [...returnHistory].sort((a, b) => new Date(a.date) - new Date(b.date))
+
+  for (const ret of sortedReturns) {
+    const days = calcDays(startDate, ret.date)
+    for (const ri of ret.items) {
+      const rate = rateMap[ri.itemId] || 0
+      total += ri.qty * days * rate
+      accounted[ri.itemId] = (accounted[ri.itemId] || 0) + ri.qty
+    }
+  }
+
+  // For items still out (not yet returned or partially returned)
+  const now = new Date()
+  for (const item of items) {
+    const remaining = item.qty - (accounted[item.itemId] || 0)
+    if (remaining > 0) {
+      let targetDate;
+      if (finalReturnDate) {
+        targetDate = finalReturnDate;
+      } else {
+        const itemExpected = item.expectedReturnDate ? new Date(item.expectedReturnDate) : now;
+        targetDate = now > itemExpected ? now : itemExpected;
+      }
+      const days = calcDays(startDate, targetDate)
+      const rate = rateMap[item.itemId] || 0
+      total += remaining * days * rate
+    }
+  }
+
+  return total
 }

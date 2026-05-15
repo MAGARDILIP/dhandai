@@ -4,10 +4,11 @@ import Settings from "../models/Settings.js"
 import {
   calcEstimatedRent,
   calcFinalRent,
+  calcPartialReturnAmount,
   getTotalPaid,
   getRemaining,
 } from "../utils/calculations.js"
-import { getDaysLeft, getRentalStatus } from "../utils/dateUtils.js"
+import { getDaysLeft, getRentalStatus, getRentalDaysLeft } from "../utils/dateUtils.js"
 import { startOfMonth, endOfMonth } from "date-fns"
 
 /**
@@ -16,7 +17,7 @@ import { startOfMonth, endOfMonth } from "date-fns"
  */
 export async function getAllRentals(req, res, next) {
   try {
-    const filter = { status: "active" }
+    const filter = { status: { $in: ["active", "partial"] } }
 
     const rentals = await Rental.find(filter)
       .populate("customerId", "name phone")
@@ -27,7 +28,7 @@ export async function getAllRentals(req, res, next) {
     const enriched = rentals.map((rental) => ({
       ...rental,
       computedStatus: getRentalStatus(rental),
-      daysLeft: getDaysLeft(rental.expectedReturnDate),
+      daysLeft: getRentalDaysLeft(rental),
       totalPaid: getTotalPaid(rental.payments),
       remaining: getRemaining(
         rental.finalAmount || rental.estimatedAmount,
@@ -55,7 +56,7 @@ export async function getAllRentals(req, res, next) {
  */
 export async function getDashboard(req, res, next) {
   try {
-    const activeRentals = await Rental.find({ status: "active" })
+    const activeRentals = await Rental.find({ status: { $in: ["active", "partial"] } })
       .populate("customerId", "name phone")
       .lean()
 
@@ -67,7 +68,7 @@ export async function getDashboard(req, res, next) {
 
     for (const rental of activeRentals) {
       const status = getRentalStatus(rental)
-      const daysLeft = getDaysLeft(rental.expectedReturnDate)
+      const daysLeft = getRentalDaysLeft(rental)
       const remaining = getRemaining(
         rental.finalAmount || rental.estimatedAmount,
         rental.payments
@@ -103,16 +104,24 @@ export async function getDashboard(req, res, next) {
     const monthStart = startOfMonth(now)
     const monthEnd = endOfMonth(now)
 
-    const monthlyRentals = await Rental.find({
+    const monthlyRentalsCount = await Rental.countDocuments({
       createdAt: { $gte: monthStart, $lte: monthEnd },
+    })
+
+    // Calculate true cash flow (all payments made this month)
+    const rentalsWithRecentPayments = await Rental.find({
+      "payments.date": { $gte: monthStart, $lte: monthEnd }
     }).lean()
 
-    const monthlyEarnings = monthlyRentals.reduce((sum, r) => {
-      if (r.status === "returned" && r.finalAmount) {
-        return sum + r.finalAmount
+    let monthlyEarnings = 0
+    for (const r of rentalsWithRecentPayments) {
+      for (const p of r.payments) {
+        const pDate = new Date(p.date)
+        if (pDate >= monthStart && pDate <= monthEnd) {
+          monthlyEarnings += p.amount
+        }
       }
-      return sum
-    }, 0)
+    }
 
     const totalOutstanding = activeRentals.reduce((sum, r) => {
       return (
@@ -135,7 +144,7 @@ export async function getDashboard(req, res, next) {
         dueTomorrow,
         active,
         monthlyEarnings,
-        monthlyRentals: monthlyRentals.length,
+        monthlyRentals: monthlyRentalsCount,
         totalOutstanding,
         alertRentals,
       },
@@ -271,19 +280,28 @@ export async function createRental(req, res, next) {
       })
     }
 
+    // Add expectedReturnDate to each item
+    const itemsWithDates = items.map((item) => ({
+      ...item,
+      expectedReturnDate: item.expectedReturnDate
+        ? new Date(item.expectedReturnDate)
+        : new Date(expectedReturnDate),
+    }))
+
     // Get custom rates from settings
     const settings = await Settings.getSettings()
     const estimatedAmount = calcEstimatedRent(
-      items,
+      itemsWithDates,
       startDate,
-      expectedReturnDate,
+      null, // No forced actual date
       settings.itemRates
     )
 
     // Build rental
     const rentalData = {
       customerId,
-      items,
+      items: itemsWithDates,
+      lockedRates: settings.itemRates || [],
       startDate,
       expectedReturnDate,
       estimatedAmount,
@@ -323,7 +341,7 @@ export async function createRental(req, res, next) {
  */
 export async function extendRental(req, res, next) {
   try {
-    const { newReturnDate } = req.body
+    const { newReturnDate, itemExtensions } = req.body
     const rental = await Rental.findById(req.params.id)
 
     if (!rental) {
@@ -340,23 +358,56 @@ export async function extendRental(req, res, next) {
       })
     }
 
-    if (new Date(newReturnDate) <= new Date(rental.startDate)) {
-      return res.status(400).json({
-        success: false,
-        message: "New return date must be after start date",
-      })
+    // Apply item extensions
+    if (itemExtensions && itemExtensions.length > 0) {
+      for (const ext of itemExtensions) {
+        const item = rental.items.find((i) => i.itemId === ext.itemId)
+        if (item) {
+          item.expectedReturnDate = new Date(ext.newReturnDate)
+        }
+      }
+      // Update global expectedReturnDate to max of all items
+      const maxDate = new Date(Math.max(...rental.items.map(i => i.expectedReturnDate.getTime())))
+      rental.expectedReturnDate = maxDate
+    } else if (newReturnDate) {
+      // Fallback: Extend all unreturned items
+      if (new Date(newReturnDate) <= new Date(rental.startDate)) {
+        return res.status(400).json({
+          success: false,
+          message: "New return date must be after start date",
+        })
+      }
+      for (const item of rental.items) {
+        const remaining = item.qty - (item.returnedQty || 0)
+        if (remaining > 0) {
+          item.expectedReturnDate = new Date(newReturnDate)
+        }
+      }
+      rental.expectedReturnDate = new Date(newReturnDate)
     }
 
     // Recalculate estimate with new date
     const settings = await Settings.getSettings()
-    const newEstimate = calcEstimatedRent(
-      rental.items,
-      rental.startDate,
-      newReturnDate,
-      settings.itemRates
-    )
+    const ratesToUse = rental.lockedRates && rental.lockedRates.length > 0 ? rental.lockedRates : settings.itemRates
+    
+    let newEstimate
+    if (rental.status === "partial") {
+      newEstimate = calcPartialReturnAmount(
+        rental.items,
+        rental.startDate,
+        rental.returnHistory,
+        null, // Uses item.expectedReturnDate
+        ratesToUse
+      )
+    } else {
+      newEstimate = calcEstimatedRent(
+        rental.items,
+        rental.startDate,
+        null, // Uses item.expectedReturnDate
+        ratesToUse
+      )
+    }
 
-    rental.expectedReturnDate = new Date(newReturnDate)
     rental.estimatedAmount = newEstimate
     await rental.save()
 
@@ -375,11 +426,14 @@ export async function extendRental(req, res, next) {
 
 /**
  * PUT /api/rentals/:id/return
- * Mark rental as returned, calculate final amount
+ * Mark rental as returned (full or partial).
+ * Body: { actualReturnDate, note, items?: [{itemId, qty}] }
+ * If items array is provided → partial return of specific items/quantities
+ * If items array is absent → return ALL remaining items
  */
 export async function returnRental(req, res, next) {
   try {
-    const { actualReturnDate, note } = req.body
+    const { actualReturnDate, note, items: returnItems } = req.body
     const rental = await Rental.findById(req.params.id)
 
     if (!rental) {
@@ -397,19 +451,92 @@ export async function returnRental(req, res, next) {
     }
 
     const returnDate = actualReturnDate ? new Date(actualReturnDate) : new Date()
-
-    // Calculate final rent based on actual days
     const settings = await Settings.getSettings()
-    const finalAmount = calcFinalRent(
-      rental.items,
-      rental.startDate,
-      returnDate,
-      settings.itemRates
-    )
 
-    rental.actualReturnDate = returnDate
-    rental.finalAmount = finalAmount
-    rental.status = "returned"
+    // Determine what's being returned
+    let itemsToReturn = []
+    if (returnItems && returnItems.length > 0) {
+      // Partial return — validate quantities
+      for (const ri of returnItems) {
+        const original = rental.items.find((i) => i.itemId === ri.itemId)
+        if (!original) {
+          return res.status(400).json({
+            success: false,
+            message: `Item ${ri.itemId} not found in this rental`,
+          })
+        }
+        const remaining = original.qty - (original.returnedQty || 0)
+        if (ri.qty > remaining) {
+          return res.status(400).json({
+            success: false,
+            message: `Cannot return ${ri.qty} of ${ri.itemId} — only ${remaining} still out`,
+          })
+        }
+        if (ri.qty > 0) {
+          itemsToReturn.push({ itemId: ri.itemId, qty: ri.qty })
+        }
+      }
+    } else {
+      // Full return — return all remaining items
+      for (const item of rental.items) {
+        const remaining = item.qty - (item.returnedQty || 0)
+        if (remaining > 0) {
+          itemsToReturn.push({ itemId: item.itemId, qty: remaining })
+        }
+      }
+    }
+
+    if (itemsToReturn.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No items to return",
+      })
+    }
+
+    // Update returnedQty for each item
+    for (const ri of itemsToReturn) {
+      const item = rental.items.find((i) => i.itemId === ri.itemId)
+      item.returnedQty = (item.returnedQty || 0) + ri.qty
+    }
+
+    // Add to returnHistory
+    rental.returnHistory.push({
+      date: returnDate,
+      items: itemsToReturn,
+      note: note || "",
+    })
+
+    // Check if ALL items are now fully returned
+    const allReturned = rental.items.every((i) => (i.returnedQty || 0) >= i.qty)
+
+    if (allReturned) {
+      rental.status = "returned"
+      rental.actualReturnDate = returnDate
+
+      // Calculate final amount using partial return history
+      const ratesToUse = rental.lockedRates && rental.lockedRates.length > 0 ? rental.lockedRates : settings.itemRates
+      const finalAmount = calcPartialReturnAmount(
+        rental.items,
+        rental.startDate,
+        rental.returnHistory,
+        returnDate,
+        ratesToUse
+      )
+      rental.finalAmount = finalAmount
+    } else {
+      rental.status = "partial"
+
+      // Update running estimate for partial returns (for display purposes)
+      const ratesToUse = rental.lockedRates && rental.lockedRates.length > 0 ? rental.lockedRates : settings.itemRates
+      const currentAmount = calcPartialReturnAmount(
+        rental.items,
+        rental.startDate,
+        rental.returnHistory,
+        null, // null = use today for remaining items
+        ratesToUse
+      )
+      rental.finalAmount = currentAmount
+    }
 
     if (note) {
       rental.notes = rental.notes ? `${rental.notes}\n${note}` : note
@@ -426,7 +553,72 @@ export async function returnRental(req, res, next) {
       data: {
         ...populated,
         totalPaid: getTotalPaid(populated.payments),
-        remaining: getRemaining(finalAmount, populated.payments),
+        remaining: getRemaining(populated.finalAmount || populated.estimatedAmount, populated.payments),
+      },
+    })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/**
+ * GET /api/rentals/unpaid
+ * All rentals (active + returned) where remaining > 0, grouped by customer
+ */
+export async function getUnpaidRentals(req, res, next) {
+  try {
+    const rentals = await Rental.find()
+      .populate("customerId", "name phone")
+      .sort({ createdAt: -1 })
+      .lean()
+
+    // Find rentals with unpaid balance
+    const unpaidRentals = rentals
+      .map((r) => ({
+        ...r,
+        totalPaid: getTotalPaid(r.payments),
+        remaining: getRemaining(r.finalAmount || r.estimatedAmount, r.payments),
+      }))
+      .filter((r) => r.remaining > 0)
+
+    // Group by customer
+    const customerMap = {}
+    for (const r of unpaidRentals) {
+      const custId = r.customerId?._id?.toString()
+      if (!custId) continue
+      if (!customerMap[custId]) {
+        customerMap[custId] = {
+          customer: r.customerId,
+          totalUnpaid: 0,
+          rentals: [],
+        }
+      }
+      customerMap[custId].totalUnpaid += r.remaining
+      customerMap[custId].rentals.push({
+        rentalId: r._id,
+        items: r.items,
+        status: r.status,
+        startDate: r.startDate,
+        expectedReturnDate: r.expectedReturnDate,
+        actualReturnDate: r.actualReturnDate,
+        amount: r.finalAmount || r.estimatedAmount,
+        totalPaid: r.totalPaid,
+        remaining: r.remaining,
+      })
+    }
+
+    // Convert to sorted array (highest unpaid first)
+    const unpaidCustomers = Object.values(customerMap)
+      .sort((a, b) => b.totalUnpaid - a.totalUnpaid)
+
+    const totalUnpaidAmount = unpaidCustomers.reduce((s, c) => s + c.totalUnpaid, 0)
+
+    res.json({
+      success: true,
+      data: {
+        customers: unpaidCustomers,
+        totalCustomers: unpaidCustomers.length,
+        totalUnpaidAmount,
       },
     })
   } catch (error) {

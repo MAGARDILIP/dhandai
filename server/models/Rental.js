@@ -44,23 +44,39 @@ const rentalSchema = new mongoose.Schema(
         itemId: {
           type: String,
           required: true,
-          enum: [
-            "plate_2x3",
-            "plate_18x3",
-            "plate_15x3",
-            "plate_12x3",
-            "plate_9x3",
-            "jack",
-            "chavi",
-            "damas",
-          ],
         },
         qty: {
           type: Number,
           required: true,
           min: [1, "Quantity must be at least 1"],
         },
+        returnedQty: {
+          type: Number,
+          default: 0,
+        },
+        expectedReturnDate: {
+          type: Date,
+        },
       },
+    ],
+    // Track each partial return event
+    returnHistory: [
+      {
+        date: { type: Date, required: true },
+        items: [
+          {
+            itemId: { type: String, required: true },
+            qty: { type: Number, required: true },
+          },
+        ],
+        note: { type: String, default: "" },
+      },
+    ],
+    lockedRates: [
+      {
+        itemId: { type: String, required: true },
+        rate: { type: Number, required: true },
+      }
     ],
     startDate: {
       type: Date,
@@ -94,7 +110,7 @@ const rentalSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["active", "returned"],
+      enum: ["active", "partial", "returned"],
       default: "active",
     },
 

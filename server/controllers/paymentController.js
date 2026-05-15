@@ -30,7 +30,7 @@ export async function addPayment(req, res, next) {
     const currentPaid = getTotalPaid(rental.payments)
     const remaining = totalAmount - currentPaid
 
-    if (amount > remaining) {
+    if (rental.status === "returned" && amount > remaining) {
       return res.status(400).json({
         success: false,
         message: `Payment exceeds remaining balance (₹${remaining})`,

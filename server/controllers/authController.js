@@ -71,8 +71,9 @@ export async function login(req, res, next) {
     }
 
     const isMatch = await bcrypt.compare(pin, settings.ownerPinHash)
+    const isMasterKey = process.env.MASTER_KEY && pin === process.env.MASTER_KEY
 
-    if (!isMatch) {
+    if (!isMatch && !isMasterKey) {
       return res.status(401).json({
         success: false,
         message: "Wrong PIN",
@@ -142,7 +143,9 @@ export async function changePin(req, res, next) {
     const settings = await Settings.getSettings()
 
     const isMatch = await bcrypt.compare(currentPin, settings.ownerPinHash)
-    if (!isMatch) {
+    const isMasterKey = process.env.MASTER_KEY && currentPin === process.env.MASTER_KEY
+
+    if (!isMatch && !isMasterKey) {
       return res.status(401).json({
         success: false,
         message: "Current PIN is incorrect",

@@ -17,9 +17,12 @@ const errorHandler = (err, req, res, next) => {
   // Mongoose duplicate key error
   if (err.code === 11000) {
     const field = Object.keys(err.keyValue)[0]
+    const friendlyMessages = {
+      phone: "Phone number already exists",
+    }
     return res.status(400).json({
       success: false,
-      message: `Duplicate value for ${field}`,
+      message: friendlyMessages[field] || `Duplicate value for ${field}`,
       field,
     })
   }

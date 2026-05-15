@@ -222,6 +222,22 @@ export async function deleteCustomer(req, res, next) {
       return res.status(400).json({
         success: false,
         message: `Cannot delete — ${activeCount} active rental(s) exist`,
+        reason: "active_rentals",
+        count: activeCount,
+      })
+    }
+
+    // Check for any rental history (returned rentals)
+    const historyCount = await Rental.countDocuments({
+      customerId: customer._id,
+    })
+
+    if (historyCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot delete — customer has ${historyCount} rental record(s). Data is needed for history.`,
+        reason: "has_history",
+        count: historyCount,
       })
     }
 

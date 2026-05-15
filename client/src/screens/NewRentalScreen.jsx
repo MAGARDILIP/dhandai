@@ -4,7 +4,7 @@ import { useLanguage } from "../context/LanguageContext"
 import { searchCustomers, createCustomer } from "../api/customerApi"
 import { createRental } from "../api/rentalApi"
 import { getSettings } from "../api/settingsApi"
-import { ITEMS, getItemName, formatINR } from "../utils/items"
+import { getItemName, formatINR } from "../utils/items"
 import { ArrowLeft, ArrowRight, Check, Search, Plus, X } from "lucide-react"
 
 export default function NewRentalScreen() {
@@ -12,10 +12,12 @@ export default function NewRentalScreen() {
   const navigate = useNavigate()
   const [step, setStep] = useState(1)
   const [rates, setRates] = useState({})
+  const [catalog, setCatalog] = useState([])
 
   // State
   const [customer, setCustomer] = useState(null)
   const [items, setItems] = useState({})
+  const [itemDates, setItemDates] = useState({}) // { itemId: dateString }
   const [startDate, setStartDate] = useState(new Date().toISOString().split("T")[0])
   const [returnDate, setReturnDate] = useState("")
   const [advance, setAdvance] = useState("")
@@ -26,16 +28,24 @@ export default function NewRentalScreen() {
   useEffect(() => {
     getSettings().then((res) => {
       const r = {}
-      res.data.data.itemRates?.forEach((ir) => { r[ir.itemId] = ir.rate })
+      const data = res.data.data
+      // Use itemCatalog if available, fall back to itemRates
+      if (data.itemCatalog && data.itemCatalog.length > 0) {
+        setCatalog(data.itemCatalog.filter((i) => i.active !== false))
+        data.itemCatalog.forEach((i) => { r[i.itemId] = i.rate })
+      } else {
+        data.itemRates?.forEach((ir) => { r[ir.itemId] = ir.rate })
+      }
       setRates(r)
     }).catch(() => {})
   }, [])
 
-  const getRate = (id) => rates[id] ?? ITEMS.find((i) => i.id === id)?.defaultRate ?? 0
-  const getName = (item) => getItemName(item.id, language)
+  const getRate = (id) => rates[id] ?? 0
+  const getName = (item) => getItemName(item.itemId || item.id, language, catalog)
   const selectedItems = Object.entries(items).filter(([, qty]) => qty > 0)
   const days = startDate && returnDate ? Math.max(1, Math.ceil((new Date(returnDate) - new Date(startDate)) / 86400000)) : 0
-  const total = selectedItems.reduce((s, [id, qty]) => s + getRate(id) * qty * days, 0)
+  const getDays = (targetDate) => targetDate && startDate ? Math.max(1, Math.ceil((new Date(targetDate) - new Date(startDate)) / 86400000)) : 0
+  const total = selectedItems.reduce((s, [id, qty]) => s + getRate(id) * qty * getDays(itemDates[id] || returnDate), 0)
   const remaining = total - (parseInt(advance) || 0)
 
   const fmt = formatINR
@@ -54,7 +64,11 @@ export default function NewRentalScreen() {
     try {
       await createRental({
         customerId: customer._id,
-        items: selectedItems.map(([itemId, qty]) => ({ itemId, qty })),
+        items: selectedItems.map(([itemId, qty]) => ({ 
+          itemId, 
+          qty,
+          expectedReturnDate: itemDates[itemId] || returnDate
+        })),
         startDate,
         expectedReturnDate: returnDate,
         advancePayment: parseInt(advance) || 0,
@@ -99,22 +113,37 @@ export default function NewRentalScreen() {
         <div>
           <p className="label" style={{ marginBottom: "0.75rem" }}>{stepLabels[1]}</p>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
-            {ITEMS.map((item) => {
-              const qty = items[item.id] || 0
+            {catalog.map((item) => {
+              const qty = items[item.itemId] || 0
               return (
-                <div key={item.id} className="card" style={{
+                <div key={item.itemId} className="card" style={{
                   padding: "0.75rem",
                   border: qty > 0 ? "2px solid var(--color-primary)" : undefined,
                   background: qty > 0 ? "var(--color-primary-50)" : undefined,
                 }}>
                   <div style={{ fontWeight: 600, fontSize: "0.8125rem", marginBottom: "0.25rem" }}>{getName(item)}</div>
-                  <div style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", marginBottom: "0.5rem" }}>₹{getRate(item.id)}/day</div>
-                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                    <button className="btn btn-outline btn-sm" style={{ padding: "0.25rem 0.5rem" }}
-                      onClick={() => setItems((p) => ({ ...p, [item.id]: Math.max(0, (p[item.id] || 0) - 1) }))}>−</button>
-                    <span style={{ fontWeight: 700, minWidth: "1.5rem", textAlign: "center" }}>{qty}</span>
-                    <button className="btn btn-outline btn-sm" style={{ padding: "0.25rem 0.5rem" }}
-                      onClick={() => setItems((p) => ({ ...p, [item.id]: (p[item.id] || 0) + 1 }))}>+</button>
+                  <div style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", marginBottom: "0.5rem" }}>Rs.{getRate(item.itemId)}/day</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.375rem" }}>
+                    <button className="btn btn-outline btn-sm" style={{ padding: "0.25rem 0.5rem", minWidth: "2rem" }}
+                      onClick={() => setItems((p) => ({ ...p, [item.itemId]: Math.max(0, (p[item.itemId] || 0) - 1) }))}>−</button>
+                    <input
+                      inputMode="numeric"
+                      value={qty || ""}
+                      placeholder="0"
+                      onChange={(e) => {
+                        const val = e.target.value.replace(/\D/g, "")
+                        const num = val === "" ? 0 : parseInt(val, 10)
+                        setItems((p) => ({ ...p, [item.itemId]: num }))
+                      }}
+                      style={{
+                        width: "3rem", textAlign: "center", fontWeight: 700,
+                        fontSize: "0.875rem", padding: "0.25rem",
+                        border: "1px solid var(--color-border)", borderRadius: "0.375rem",
+                        background: "var(--color-surface)", color: "var(--color-text)",
+                      }}
+                    />
+                    <button className="btn btn-outline btn-sm" style={{ padding: "0.25rem 0.5rem", minWidth: "2rem" }}
+                      onClick={() => setItems((p) => ({ ...p, [item.itemId]: (p[item.itemId] || 0) + 1 }))}>+</button>
                   </div>
                 </div>
               )
@@ -131,12 +160,31 @@ export default function NewRentalScreen() {
             <input className="input" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           </div>
           <div style={{ marginBottom: "1rem" }}>
-            <label className="label">{t("rental.returnDate")}</label>
+            <label className="label">{t("rental.returnDate")} (Master)</label>
             <input className="input" type="date" value={returnDate} onChange={(e) => setReturnDate(e.target.value)} min={startDate} />
           </div>
           {days > 0 && (
-            <div className="card" style={{ textAlign: "center", padding: "0.75rem", background: "var(--color-primary-50)" }}>
-              <span style={{ fontWeight: 700, color: "var(--color-primary)" }}>{days} {t("rental.days")}</span>
+            <div className="card" style={{ marginBottom: "1rem" }}>
+              <h4 style={{ fontWeight: 600, fontSize: "0.875rem", marginBottom: "0.75rem", color: "var(--color-primary)" }}>Item Return Dates</h4>
+              {selectedItems.map(([id, qty]) => {
+                const itemDays = getDays(itemDates[id] || returnDate)
+                return (
+                  <div key={id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
+                    <span style={{ fontSize: "0.8125rem", fontWeight: 500 }}>{getItemName(id, language, catalog)}</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                      <span style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", fontWeight: 600 }}>({itemDays} {t("rental.days") || "days"})</span>
+                      <input 
+                        type="date" 
+                        className="input" 
+                        style={{ width: "135px", padding: "0.25rem 0.5rem", fontSize: "0.8125rem" }} 
+                        value={itemDates[id] || returnDate} 
+                        onChange={(e) => setItemDates(p => ({...p, [id]: e.target.value}))}
+                        min={startDate}
+                      />
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>
@@ -147,12 +195,15 @@ export default function NewRentalScreen() {
         <div>
           <div className="card" style={{ marginBottom: "1rem" }}>
             <p className="label">{t("rental.estimatedRent")}</p>
-            {selectedItems.map(([id, qty]) => (
-              <div key={id} style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8125rem", padding: "0.25rem 0" }}>
-                <span>{getItemName(id, language)} × {qty} × {days}d × ₹{getRate(id)}</span>
-                <span style={{ fontWeight: 600 }}>{fmt(getRate(id) * qty * days)}</span>
-              </div>
-            ))}
+            {selectedItems.map(([id, qty]) => {
+              const itemDays = getDays(itemDates[id] || returnDate)
+              return (
+                <div key={id} style={{ display: "flex", justifyContent: "space-between", fontSize: "0.8125rem", padding: "0.25rem 0" }}>
+                  <span>{getItemName(id, language, catalog)} × {qty} × {itemDays}d × ₹{getRate(id)}</span>
+                  <span style={{ fontWeight: 600 }}>{fmt(getRate(id) * qty * itemDays)}</span>
+                </div>
+              )
+            })}
             <div style={{ borderTop: "1px solid var(--color-border)", marginTop: "0.5rem", paddingTop: "0.5rem", display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
               <span>Total</span><span>{fmt(total)}</span>
             </div>
@@ -180,7 +231,7 @@ export default function NewRentalScreen() {
           <h3 style={{ fontWeight: 700, marginBottom: "0.75rem" }}>{t("action.confirm")}</h3>
           <div style={{ fontSize: "0.875rem", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
             <div><strong>{t("customer.name")}:</strong> {customer?.name} ({customer?.phone})</div>
-            <div><strong>Items:</strong> {selectedItems.map(([id, qty]) => `${getItemName(id, language)} ×${qty}`).join(", ")}</div>
+            <div><strong>Items:</strong> {selectedItems.map(([id, qty]) => `${getItemName(id, language, catalog)} ×${qty}`).join(", ")}</div>
             <div><strong>{t("rental.days")}:</strong> {days}</div>
             <div><strong>Total:</strong> {fmt(total)}</div>
             <div><strong>{t("payment.advance")}:</strong> {fmt(parseInt(advance) || 0)}</div>
@@ -268,20 +319,32 @@ function CustomerStep({ customer, setCustomer, t }) {
 function InlineAddCustomer({ onAdded, onClose, t }) {
   const [name, setName] = useState("")
   const [phone, setPhone] = useState("")
+  const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
   const handleSave = async () => {
-    if (!name.trim() || !/^\d{10}$/.test(phone)) return
+    if (!name.trim()) return setError(t("error.required") + ": " + t("customer.name"))
+    if (!/^\d{10}$/.test(phone)) return setError(t("error.invalidPhone") || "Phone must be 10 digits")
+    setError("")
     setLoading(true)
     try {
       const res = await createCustomer({ name: name.trim(), phone })
       onAdded(res.data.data)
-    } catch (err) { alert(err.response?.data?.message || "Failed") }
+    } catch (err) {
+      const msg = err.response?.data?.message || "Failed"
+      // Map backend message to localized version
+      if (msg.toLowerCase().includes("phone number already exists") || msg.toLowerCase().includes("duplicate")) {
+        setError(t("error.duplicatePhone") || msg)
+      } else {
+        setError(msg)
+      }
+    }
     setLoading(false)
   }
   return (
     <div className="card" style={{ marginTop: "0.75rem" }}>
       <input className="input" placeholder={t("customer.name")} value={name} onChange={(e) => setName(e.target.value)} style={{ marginBottom: "0.5rem" }} />
       <input className="input" inputMode="numeric" placeholder="9876543210" maxLength={10} value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))} style={{ marginBottom: "0.5rem" }} />
+      {error && <p style={{ color: "var(--color-danger)", fontSize: "0.8125rem", marginBottom: "0.5rem" }}>{error}</p>}
       <div style={{ display: "flex", gap: "0.5rem" }}>
         <button className="btn btn-outline btn-sm" style={{ flex: 1 }} onClick={onClose}>{t("action.cancel")}</button>
         <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={handleSave} disabled={loading}>{t("action.save")}</button>
