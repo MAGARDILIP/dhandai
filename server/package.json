@@ -23,6 +23,7 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.14.1",
     "node-cron": "^3.0.3",
+    "nodemailer": "^9.0.5",
     "pdfkit": "^0.18.0"
   },
   "devDependencies": {
