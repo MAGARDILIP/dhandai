@@ -282,16 +282,18 @@ export async function getMonthlyPDF(req, res, next) {
     // --- Build PDF ---
     const doc = new PDFDocument({ size: "A4", margin: 40 })
 
-    // Register Devanagari fonts
+    // Register Devanagari fonts — ALWAYS use them since customer names are in Marathi/Hindi
+    // Noto Sans Devanagari handles Latin characters too, so it works for all languages
+    let fontMain = "Helvetica"
+    let fontBold = "Helvetica-Bold"
     try {
       doc.registerFont("Deva", path.join(FONT_DIR, "NotoSansDevanagari-Regular.ttf"))
       doc.registerFont("DevaBold", path.join(FONT_DIR, "NotoSansDevanagari-Bold.ttf"))
+      fontMain = "Deva"
+      fontBold = "DevaBold"
     } catch {
       // Fallback: use built-in Helvetica if fonts missing
     }
-
-    const fontMain = lang !== "en" ? "Deva" : "Helvetica"
-    const fontBold = lang !== "en" ? "DevaBold" : "Helvetica-Bold"
 
     // Set headers
     const filename = `dhanadai_report_${year}_${String(month).padStart(2, "0")}.pdf`
