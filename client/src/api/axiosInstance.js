@@ -2,7 +2,7 @@ import axios from "axios"
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL,
-  timeout: 10000,
+  timeout: 45000, // Allow Render free-tier cold starts to finish waking up
 })
 
 // Request interceptor: auto-attach JWT
@@ -18,7 +18,15 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    const reqUrl = error.config?.url || ""
+    const isPublicAuthCall =
+      reqUrl.includes("/auth/login") ||
+      reqUrl.includes("/auth/setup") ||
+      reqUrl.includes("/auth/verify-otp") ||
+      reqUrl.includes("/auth/reset-pin") ||
+      reqUrl.includes("/auth/forgot-pin")
+
+    if (error.response?.status === 401 && !isPublicAuthCall) {
       // Token expired or invalid — redirect to login, but ONLY if we aren't already on the login page
       localStorage.removeItem("dhanadai_token")
       if (window.location.pathname !== "/login") {

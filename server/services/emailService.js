@@ -3,12 +3,34 @@ import nodemailer from "nodemailer"
 // Lazy-initialized transporter (env vars aren't available at import time)
 let transporter = null
 
+/**
+ * Check whether SMTP credentials are configured (and not placeholder defaults)
+ */
+export function isSmtpConfigured() {
+  const user = process.env.SMTP_USER
+  const pass = process.env.SMTP_PASS
+  return Boolean(
+    user &&
+    pass &&
+    !user.includes("your_smtp_user") &&
+    !pass.includes("your_smtp_password")
+  )
+}
+
 function getTransporter() {
+  if (!isSmtpConfigured()) {
+    throw new Error("SMTP credentials are not configured")
+  }
+
   if (!transporter) {
+    const port = Number(process.env.SMTP_PORT) || 587
     transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST || "smtp-relay.brevo.com",
-      port: Number(process.env.SMTP_PORT) || 587,
-      secure: false, // STARTTLS
+      port,
+      secure: port === 465, // SSL on 465, STARTTLS on 587
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth: {
         user: process.env.SMTP_USER,
         pass: process.env.SMTP_PASS,
@@ -55,5 +77,8 @@ export async function sendOTP(toEmail, otp) {
     `,
   }
 
-  await getTransporter().sendMail(mailOptions)
+  const info = await getTransporter().sendMail(mailOptions)
+  if (!info?.accepted?.length || info?.rejected?.length) {
+    throw new Error("SMTP server rejected the recipient email")
+  }
 }

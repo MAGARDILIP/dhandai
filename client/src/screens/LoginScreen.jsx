@@ -3,8 +3,23 @@ import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { useAuth } from "../context/AuthContext"
 import { useLanguage } from "../context/LanguageContext"
-import { forgotPin as forgotPinApi, verifyOtp as verifyOtpApi, resetPin as resetPinApi } from "../api/authApi"
+import { pingHealth, forgotPin as forgotPinApi, verifyOtp as verifyOtpApi, resetPin as resetPinApi } from "../api/authApi"
 import { Lock, Eye, EyeOff, ArrowLeft, Mail, KeyRound, ShieldCheck, CheckCircle2 } from "lucide-react"
+
+function getApiErrorMessage(err, fallback) {
+  const apiMessage = err?.response?.data?.message
+  if (apiMessage) return apiMessage
+  if (err?.code === "ECONNABORTED") {
+    return "Server took too long to wake up (timeout). Please try again."
+  }
+  if (!err?.response) {
+    return "Cannot reach server. Check your internet or backend status."
+  }
+  if (err.response.status >= 502) {
+    return "Server is starting up. Please wait a few seconds and retry."
+  }
+  return fallback
+}
 
 export default function LoginScreen() {
   const { login, setup, isAuthenticated } = useAuth()
@@ -30,22 +45,19 @@ export default function LoginScreen() {
 
   // Timer effect for OTP resend
   useEffect(() => {
-    let interval = null
-    if (otpTimer > 0) {
-      interval = setInterval(() => {
-        setOtpTimer((prev) => prev - 1)
-      }, 1000)
-    } else if (interval) {
-      clearInterval(interval)
-    }
-    return () => {
-      if (interval) clearInterval(interval)
-    }
+    if (otpTimer <= 0) return
+    const timer = setTimeout(() => {
+      setOtpTimer((prev) => prev - 1)
+    }, 1000)
+    return () => clearTimeout(timer)
   }, [otpTimer])
 
   useEffect(() => {
     if (isAuthenticated) {
       navigate("/", { replace: true })
+    } else {
+      // Pre-warm backend (e.g. Render cold start) while user enters PIN
+      pingHealth().catch(() => {})
     }
   }, [isAuthenticated, navigate])
 
@@ -70,15 +82,16 @@ export default function LoginScreen() {
       }
       navigate("/", { replace: true })
     } catch (err) {
-      const msg = err.response?.data?.message || "Login failed"
+      const msg = getApiErrorMessage(err, "Login failed")
       if (msg.includes("No PIN set")) {
         setIsSetup(true)
         setError("")
       } else {
         setError(msg)
       }
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   // ── Send OTP handler ──────────────────────────────────────
@@ -88,12 +101,14 @@ export default function LoginScreen() {
     try {
       const res = await forgotPinApi()
       setMaskedEmail(res.data.data.maskedEmail)
+      setOtp("")
       setMode("otp")
       setOtpTimer(60)
     } catch (err) {
-      setError(err.response?.data?.message || "Failed to send OTP")
+      setError(getApiErrorMessage(err, "Failed to send OTP"))
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   // ── Verify OTP handler ────────────────────────────────────
@@ -111,9 +126,10 @@ export default function LoginScreen() {
       setMode("newpin")
       setError("")
     } catch (err) {
-      setError(err.response?.data?.message || "Invalid OTP")
+      setError(getApiErrorMessage(err, "Incorrect OTP"))
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   // ── Reset PIN handler ─────────────────────────────────────
@@ -134,9 +150,10 @@ export default function LoginScreen() {
         window.location.reload()
       }, 1500)
     } catch (err) {
-      setError(err.response?.data?.message || "Reset failed")
+      setError(getApiErrorMessage(err, "Reset failed"))
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
   }
 
   // ── Back to login ─────────────────────────────────────────
@@ -402,12 +419,28 @@ export default function LoginScreen() {
               }}
               placeholder="● ● ● ● ● ●"
               className="input"
-              style={{ ...otpInputStyle, marginBottom: "1rem" }}
+              style={{
+                ...otpInputStyle,
+                marginBottom: "1rem",
+                borderColor: error ? "var(--color-danger)" : undefined,
+              }}
               autoFocus
             />
 
             {error && (
-              <p style={{ color: "var(--color-danger)", fontSize: "0.8125rem", marginBottom: "1rem", fontWeight: 600 }}>
+              <p
+                role="alert"
+                style={{
+                  color: "var(--color-danger)",
+                  background: "var(--color-danger-light)",
+                  border: "1px solid #fecaca",
+                  borderRadius: "0.5rem",
+                  padding: "0.5rem 0.75rem",
+                  fontSize: "0.8125rem",
+                  marginBottom: "1rem",
+                  fontWeight: 600,
+                }}
+              >
                 {error}
               </p>
             )}
@@ -416,13 +449,13 @@ export default function LoginScreen() {
               type="submit"
               className="btn btn-primary"
               style={{ width: "100%" }}
-              disabled={loading || otp.length !== 6}
+              disabled={loading}
             >
               {loading
                 ? <div className="spinner" style={{ width: "1.25rem", height: "1.25rem", borderWidth: "2px" }} />
                 : <>
                     <ShieldCheck size={16} style={{ marginRight: "0.5rem", verticalAlign: "middle" }} />
-                    {t("auth.enterOtp")}
+                    Verify OTP
                   </>
               }
             </button>

@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs"
 import jwt from "jsonwebtoken"
 import Settings from "../models/Settings.js"
-import { sendOTP } from "../services/emailService.js"
+import { sendOTP, isSmtpConfigured } from "../services/emailService.js"
 
 // ── In-memory OTP store ─────────────────────────────────────────────
 // Key: "otp"  →  { hash, expiresAt }
@@ -185,17 +185,25 @@ export async function forgotPin(req, res, next) {
   try {
     const ownerEmail = process.env.OWNER_EMAIL
 
-    if (!ownerEmail || ownerEmail === "your-email@gmail.com") {
+    if (!ownerEmail || ownerEmail === "your-email@gmail.com" || ownerEmail === "your_email@gmail.com") {
       return res.status(500).json({
         success: false,
         message: "Owner email not configured. Contact admin.",
       })
     }
 
-    // Rate limiting by IP
+    if (!isSmtpConfigured()) {
+      return res.status(500).json({
+        success: false,
+        message: "Email service is not configured. Contact admin.",
+      })
+    }
+
+    // Rate limiting by IP (save snapshot so we can roll back if email delivery fails)
     const clientIp = req.ip || req.connection.remoteAddress
     const now = Date.now()
     const rateEntry = rateLimiter.get(clientIp)
+    const previousRateEntry = rateEntry ? { ...rateEntry } : null
 
     if (rateEntry) {
       if (now < rateEntry.resetAt) {
@@ -215,13 +223,31 @@ export async function forgotPin(req, res, next) {
       rateLimiter.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS })
     }
 
-    // Generate 6-digit OTP
+    // Generate 6-digit OTP and hash before sending
     const otp = String(Math.floor(100000 + Math.random() * 900000))
-
-    // Hash and store OTP
     const salt = await bcrypt.genSalt(10)
     const otpHash = await bcrypt.hash(otp, salt)
-    otpStore.set("otp", { hash: otpHash, expiresAt: now + OTP_EXPIRY_MS })
+
+    // Wait for SMTP delivery before confirming OTP sent to client
+    try {
+      await sendOTP(ownerEmail, otp)
+    } catch (err) {
+      // Roll back rate limit so user can retry immediately after transient failure
+      if (previousRateEntry) {
+        rateLimiter.set(clientIp, previousRateEntry)
+      } else {
+        rateLimiter.delete(clientIp)
+      }
+      console.error("Failed to send OTP email:", err.message)
+      return res.status(502).json({
+        success: false,
+        message: "Failed to send OTP email. Please try again later.",
+      })
+    }
+
+    // Store OTP only after email delivery succeeded
+    const expiresAt = Date.now() + OTP_EXPIRY_MS
+    otpStore.set("otp", { hash: otpHash, expiresAt })
 
     // Auto-cleanup after expiry
     setTimeout(() => {
@@ -238,19 +264,37 @@ export async function forgotPin(req, res, next) {
         ? localPart[0] + "***@" + domain
         : localPart[0] + "***" + localPart[localPart.length - 1] + "@" + domain
 
-    // Respond immediately — don't wait for email delivery
     res.json({
       success: true,
       data: { maskedEmail: masked },
     })
-
-    // Send email in background (fire-and-forget)
-    sendOTP(ownerEmail, otp).catch((err) => {
-      console.error("Failed to send OTP email:", err.message)
-    })
   } catch (error) {
     next(error)
   }
+}
+
+/**
+ * Validate submitted OTP against in-memory store without consuming it
+ */
+async function validateStoredOtp(otp) {
+  const stored = otpStore.get("otp")
+
+  if (!stored) {
+    return { ok: false, status: 400, message: "No OTP found. Please request a new one." }
+  }
+
+  if (Date.now() > stored.expiresAt) {
+    otpStore.delete("otp")
+    return { ok: false, status: 400, message: "OTP has expired. Please request a new one." }
+  }
+
+  const cleanOtp = String(otp || "").trim()
+  const isValid = await bcrypt.compare(cleanOtp, stored.hash)
+  if (!isValid) {
+    return { ok: false, status: 401, message: "Incorrect OTP. Please try again." }
+  }
+
+  return { ok: true }
 }
 
 /**
@@ -268,28 +312,11 @@ export async function verifyOtp(req, res, next) {
       })
     }
 
-    const stored = otpStore.get("otp")
-
-    if (!stored) {
-      return res.status(400).json({
+    const result = await validateStoredOtp(otp)
+    if (!result.ok) {
+      return res.status(result.status).json({
         success: false,
-        message: "No OTP found. Please request a new one.",
-      })
-    }
-
-    if (Date.now() > stored.expiresAt) {
-      otpStore.delete("otp")
-      return res.status(400).json({
-        success: false,
-        message: "OTP has expired. Please request a new one.",
-      })
-    }
-
-    const isValid = await bcrypt.compare(otp, stored.hash)
-    if (!isValid) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid OTP",
+        message: result.message,
       })
     }
 
@@ -325,30 +352,11 @@ export async function resetPin(req, res, next) {
       })
     }
 
-    // Check OTP exists and not expired
-    const stored = otpStore.get("otp")
-
-    if (!stored) {
-      return res.status(400).json({
+    const result = await validateStoredOtp(otp)
+    if (!result.ok) {
+      return res.status(result.status).json({
         success: false,
-        message: "No OTP found. Please request a new one.",
-      })
-    }
-
-    if (Date.now() > stored.expiresAt) {
-      otpStore.delete("otp")
-      return res.status(400).json({
-        success: false,
-        message: "OTP has expired. Please request a new one.",
-      })
-    }
-
-    // Verify OTP
-    const isValid = await bcrypt.compare(otp, stored.hash)
-    if (!isValid) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid OTP",
+        message: result.message,
       })
     }
 
