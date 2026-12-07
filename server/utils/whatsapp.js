@@ -1,5 +1,5 @@
-import { DEFAULT_ITEMS } from "./calculations.js"
-import { getRemaining } from "./calculations.js"
+import { DEFAULT_ITEMS, getRemaining } from "./calculations.js"
+import { getRentalDaysLeft } from "./dateUtils.js"
 import { format } from "date-fns"
 
 /**
@@ -32,31 +32,33 @@ function getNameFromCatalog(itemId, lang, catalog) {
  */
 export function buildWhatsAppMessage(rental, customer, type, catalog = []) {
   const unreturnedItems = rental.items.filter((i) => (i.qty - (i.returnedQty || 0)) > 0)
+  const itemsToDisplay = unreturnedItems.length > 0 ? unreturnedItems : rental.items
+  const allReturned = unreturnedItems.length === 0
 
-  const itemsMr = unreturnedItems
+  const itemsMr = itemsToDisplay
     .map((i) => {
       const name = getNameFromCatalog(i.itemId, "mr", catalog)
-      const qty = i.qty - (i.returnedQty || 0)
+      const qty = allReturned ? i.qty : (i.qty - (i.returnedQty || 0))
       const dueDate = format(new Date(i.expectedReturnDate || rental.expectedReturnDate), "dd/MM/yyyy")
-      return `- ${name} x${qty} (परत: ${dueDate})`
+      return allReturned ? `- ${name} x${qty} (परत केले)` : `- ${name} x${qty} (परत: ${dueDate})`
     })
     .join("\n")
 
-  const itemsHi = unreturnedItems
+  const itemsHi = itemsToDisplay
     .map((i) => {
       const name = getNameFromCatalog(i.itemId, "hi", catalog)
-      const qty = i.qty - (i.returnedQty || 0)
+      const qty = allReturned ? i.qty : (i.qty - (i.returnedQty || 0))
       const dueDate = format(new Date(i.expectedReturnDate || rental.expectedReturnDate), "dd/MM/yyyy")
-      return `- ${name} x${qty} (वापसी: ${dueDate})`
+      return allReturned ? `- ${name} x${qty} (वापस)` : `- ${name} x${qty} (वापसी: ${dueDate})`
     })
     .join("\n")
 
-  const itemsEn = unreturnedItems
+  const itemsEn = itemsToDisplay
     .map((i) => {
       const name = getNameFromCatalog(i.itemId, "en", catalog)
-      const qty = i.qty - (i.returnedQty || 0)
+      const qty = allReturned ? i.qty : (i.qty - (i.returnedQty || 0))
       const dueDate = format(new Date(i.expectedReturnDate || rental.expectedReturnDate), "dd/MM/yyyy")
-      return `- ${name} x${qty} (Due: ${dueDate})`
+      return allReturned ? `- ${name} x${qty} (Returned)` : `- ${name} x${qty} (Due: ${dueDate})`
     })
     .join("\n")
 
@@ -123,5 +125,24 @@ export function buildWhatsAppMessage(rental, customer, type, catalog = []) {
  * @returns {String} WhatsApp URL
  */
 export function buildWhatsAppUrl(phone, message) {
-  return `https://wa.me/91${phone}?text=${encodeURIComponent(message)}`
+  const digits = String(phone || "").replace(/\D/g, "")
+  const normalized = digits.length === 10 ? `91${digits}` : digits
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`
+}
+
+/**
+ * Determine reminder type and generate full WhatsApp deep-link URL for a rental
+ */
+export function buildRentalWhatsApp(rental, catalog = []) {
+  const customer = rental.customerId
+  if (!customer?.phone) return { type: "overdue", message: "", url: "" }
+
+  const minDaysLeft = getRentalDaysLeft(rental)
+  let type = "overdue"
+  if (minDaysLeft === 0) type = "duedate"
+  else if (minDaysLeft > 0) type = "1day"
+
+  const message = buildWhatsAppMessage(rental, customer, type, catalog)
+  const url = buildWhatsAppUrl(customer.phone, message)
+  return { type, message, url }
 }

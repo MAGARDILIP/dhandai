@@ -1,6 +1,6 @@
 import Rental from "../models/Rental.js"
 import Settings from "../models/Settings.js"
-import { buildWhatsAppMessage, buildWhatsAppUrl } from "../utils/whatsapp.js"
+import { buildWhatsAppMessage, buildWhatsAppUrl, buildRentalWhatsApp } from "../utils/whatsapp.js"
 import { getRemaining } from "../utils/calculations.js"
 import { getRentalDaysLeft } from "../utils/dateUtils.js"
 
@@ -147,18 +147,7 @@ export async function getWhatsAppUrl(req, res, next) {
       return res.status(404).json({ success: false, message: "Rental not found" })
     }
 
-    const minDaysLeft = getRentalDaysLeft(rental)
-
-    let type = "overdue"
-    if (minDaysLeft === 1) type = "1day"
-    else if (minDaysLeft === 0) type = "duedate"
-    else if (minDaysLeft > 0) type = "1day"
-
-    const settings = await Settings.getSettings()
-    const catalog = settings.itemCatalog || []
-
-    const message = buildWhatsAppMessage(rental, rental.customerId, type, catalog)
-    const url = buildWhatsAppUrl(rental.customerId.phone, message)
+    const { url, message, type } = buildRentalWhatsApp(rental, catalog)
 
     res.json({
       success: true,

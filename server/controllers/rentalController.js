@@ -9,6 +9,7 @@ import {
   getRemaining,
 } from "../utils/calculations.js"
 import { getDaysLeft, getRentalStatus, getRentalDaysLeft } from "../utils/dateUtils.js"
+import { buildRentalWhatsApp } from "../utils/whatsapp.js"
 import { startOfMonth, endOfMonth } from "date-fns"
 
 /**
@@ -19,10 +20,14 @@ export async function getAllRentals(req, res, next) {
   try {
     const filter = { status: { $in: ["active", "partial"] } }
 
-    const rentals = await Rental.find(filter)
-      .populate("customerId", "name phone")
-      .sort({ expectedReturnDate: 1 })
-      .lean()
+    const [rentals, settings] = await Promise.all([
+      Rental.find(filter)
+        .populate("customerId", "name phone")
+        .sort({ expectedReturnDate: 1 })
+        .lean(),
+      Settings.getSettings(),
+    ])
+    const catalog = settings.itemCatalog || []
 
     // Enrich with computed status
     const enriched = rentals.map((rental) => ({
@@ -34,6 +39,7 @@ export async function getAllRentals(req, res, next) {
         rental.finalAmount || rental.estimatedAmount,
         rental.payments
       ),
+      whatsappUrl: buildRentalWhatsApp(rental, catalog).url,
     }))
 
     // If status query param, filter by computed status
@@ -56,9 +62,13 @@ export async function getAllRentals(req, res, next) {
  */
 export async function getDashboard(req, res, next) {
   try {
-    const activeRentals = await Rental.find({ status: { $in: ["active", "partial"] } })
-      .populate("customerId", "name phone")
-      .lean()
+    const [activeRentals, settings] = await Promise.all([
+      Rental.find({ status: { $in: ["active", "partial"] } })
+        .populate("customerId", "name phone")
+        .lean(),
+      Settings.getSettings(),
+    ])
+    const catalog = settings.itemCatalog || []
 
     let overdue = 0
     let dueToday = 0
@@ -83,6 +93,7 @@ export async function getDashboard(req, res, next) {
           daysOverdue: Math.abs(daysLeft),
           remaining,
           status,
+          whatsappUrl: buildRentalWhatsApp(rental, catalog).url,
         })
       } else if (status === "due_today") {
         dueToday++
@@ -93,6 +104,7 @@ export async function getDashboard(req, res, next) {
           daysOverdue: 0,
           remaining,
           status,
+          whatsappUrl: buildRentalWhatsApp(rental, catalog).url,
         })
       } else if (status === "due_tomorrow") {
         dueTomorrow++
@@ -567,10 +579,14 @@ export async function returnRental(req, res, next) {
  */
 export async function getUnpaidRentals(req, res, next) {
   try {
-    const rentals = await Rental.find()
-      .populate("customerId", "name phone")
-      .sort({ createdAt: -1 })
-      .lean()
+    const [rentals, settings] = await Promise.all([
+      Rental.find()
+        .populate("customerId", "name phone")
+        .sort({ createdAt: -1 })
+        .lean(),
+      Settings.getSettings(),
+    ])
+    const catalog = settings.itemCatalog || []
 
     // Find rentals with unpaid balance
     const unpaidRentals = rentals
@@ -604,6 +620,7 @@ export async function getUnpaidRentals(req, res, next) {
         amount: r.finalAmount || r.estimatedAmount,
         totalPaid: r.totalPaid,
         remaining: r.remaining,
+        whatsappUrl: buildRentalWhatsApp(r, catalog).url,
       })
     }
 

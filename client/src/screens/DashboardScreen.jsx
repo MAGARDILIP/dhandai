@@ -4,6 +4,7 @@ import { useLanguage } from "../context/LanguageContext"
 import { getDashboard, getUnpaidRentals, addPayment } from "../api/rentalApi"
 import { getPendingReminders, markReminderSent, getWhatsAppUrl } from "../api/reminderApi"
 import { formatINR, formatItems } from "../utils/items"
+import { launchWhatsApp } from "../utils/whatsapp"
 import { getSettings } from "../api/settingsApi"
 import { AlertTriangle, Clock, CalendarCheck, Package, TrendingUp, IndianRupee, Bell, BarChart2, Phone, MessageCircle, Settings, ChevronDown, ChevronUp, Wallet, CreditCard } from "lucide-react"
 
@@ -22,6 +23,7 @@ export default function DashboardScreen() {
   const [payingRental, setPayingRental] = useState(null)
   const [payAmount, setPayAmount] = useState("")
   const [payLoading, setPayLoading] = useState(false)
+  const [sendingWaId, setSendingWaId] = useState(null)
   const [catalog, setCatalog] = useState([])
 
   useEffect(() => {
@@ -44,18 +46,18 @@ export default function DashboardScreen() {
     setShowReminders(true)
   }
 
-  const handleWhatsApp = async (rentalId, phone) => {
+  const handleWhatsApp = async (rentalId, phone, preloadedUrl) => {
+    setSendingWaId(rentalId)
     try {
-      const res = await getWhatsAppUrl(rentalId)
-      window.open(res.data.data.url, "_blank")
-      // Mark as sent
-      await markReminderSent(rentalId)
-      // Update the pending list
-      setPending((prev) => prev.map((p) =>
-        p.rentalId === rentalId ? { ...p, sent: true } : p
-      ))
-    } catch {
-      window.open(`https://wa.me/91${phone}`, "_blank")
+      await launchWhatsApp({ preloadedUrl, rentalId, phone, getWhatsAppUrl })
+      if (rentalId) {
+        await markReminderSent(rentalId).catch(() => {})
+        setPending((prev) => prev.map((p) =>
+          p.rentalId === rentalId ? { ...p, sent: true } : p
+        ))
+      }
+    } finally {
+      setSendingWaId(null)
     }
   }
 
@@ -231,8 +233,8 @@ export default function DashboardScreen() {
                           <a href={`tel:${c.customer.phone}`} className="btn btn-outline btn-sm" style={{ flex: 1 }}>
                             <Phone size={14} /> {t("action.call")}
                           </a>
-                          <button onClick={() => handleWhatsApp(c.rentals[0]?.rentalId, c.customer.phone)} className="btn btn-outline btn-sm" style={{ flex: 1 }}>
-                            <MessageCircle size={14} /> WA
+                          <button onClick={() => handleWhatsApp(c.rentals[0]?.rentalId, c.customer.phone, c.rentals[0]?.whatsappUrl)} className="btn btn-outline btn-sm" style={{ flex: 1 }} disabled={sendingWaId === c.rentals[0]?.rentalId}>
+                            <MessageCircle size={14} /> {sendingWaId === c.rentals[0]?.rentalId ? "..." : "WA"}
                           </button>
                         </div>
                       </div>
@@ -285,11 +287,11 @@ export default function DashboardScreen() {
                       <Phone size={14} /> {t("action.call")}
                     </a>
                     <button
-                      onClick={() => handleWhatsApp(p.rentalId, p.customer.phone)}
+                      onClick={() => handleWhatsApp(p.rentalId, p.customer.phone, p.whatsappUrl)}
                       className="btn btn-primary btn-sm"
-                      disabled={p.sent}
+                      disabled={p.sent || sendingWaId === p.rentalId}
                     >
-                      <MessageCircle size={14} /> {p.sent ? "✅ Sent" : t("action.whatsapp")}
+                      <MessageCircle size={14} /> {p.sent ? "✅ Sent" : sendingWaId === p.rentalId ? "Opening..." : t("action.whatsapp")}
                     </button>
                   </div>
                 </div>
@@ -317,7 +319,7 @@ export default function DashboardScreen() {
                 </div>
                 <div style={{ display: "flex", gap: "0.375rem", marginTop: "0.5rem" }}>
                   <a href={`tel:${a.customer?.phone}`} className="btn btn-outline btn-sm"><Phone size={14} /></a>
-                  <button onClick={() => handleWhatsApp(a.rentalId, a.customer?.phone)} className="btn btn-outline btn-sm">
+                  <button onClick={() => handleWhatsApp(a.rentalId, a.customer?.phone, a.whatsappUrl)} className="btn btn-outline btn-sm" disabled={sendingWaId === a.rentalId}>
                     <MessageCircle size={14} />
                   </button>
                 </div>

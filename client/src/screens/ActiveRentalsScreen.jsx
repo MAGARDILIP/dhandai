@@ -4,6 +4,7 @@ import { getAllRentals, extendRental, returnRental } from "../api/rentalApi"
 import { addPayment } from "../api/rentalApi"
 import { getWhatsAppUrl } from "../api/reminderApi"
 import { getItemName, formatItems, formatINR } from "../utils/items"
+import { launchWhatsApp } from "../utils/whatsapp"
 import { Phone, MessageCircle, Check, Calendar, CreditCard, FileText } from "lucide-react"
 import LedgerSheet from "../components/LedgerSheet"
 
@@ -110,13 +111,13 @@ function RentalCard({ rental, fmt, t, onAction, lang, rates, catalog }) {
     : r.computedStatus === "due_tomorrow" ? t("dashboard.dueTomorrow")
     : `${r.daysLeft} ${t("rental.daysLeft")}`
 
-  const handleWhatsApp = async () => {
-    try {
-      const res = await getWhatsAppUrl(r._id)
-      window.open(res.data.data.url, "_blank")
-    } catch {
-      window.open(`https://wa.me/91${cust.phone}`, "_blank")
-    }
+  const handleWhatsApp = () => {
+    launchWhatsApp({
+      preloadedUrl: r.whatsappUrl,
+      rentalId: r._id,
+      phone: cust.phone,
+      getWhatsAppUrl,
+    })
   }
 
   const getRate = (itemId) => rates?.[itemId] ?? 0
