@@ -1,7 +1,7 @@
 import bcrypt from "bcryptjs"
 import jwt from "jsonwebtoken"
 import Settings from "../models/Settings.js"
-import { sendOTP, isSmtpConfigured } from "../services/emailService.js"
+import { sendOTP, isEmailConfigured } from "../services/emailService.js"
 
 // ── In-memory OTP store ─────────────────────────────────────────────
 // Key: "otp"  →  { hash, expiresAt }
@@ -192,7 +192,7 @@ export async function forgotPin(req, res, next) {
       })
     }
 
-    if (!isSmtpConfigured()) {
+    if (!isEmailConfigured()) {
       return res.status(500).json({
         success: false,
         message: "Email service is not configured. Contact admin.",

@@ -4,6 +4,14 @@ import nodemailer from "nodemailer"
 let transporter = null
 
 /**
+ * Check whether Brevo HTTP API key is configured (used on cloud hosts like Render Free Tier)
+ */
+export function isBrevoApiConfigured() {
+  const apiKey = process.env.BREVO_API_KEY
+  return Boolean(apiKey && !apiKey.includes("your_brevo_api_key"))
+}
+
+/**
  * Check whether SMTP credentials are configured (and not placeholder defaults)
  */
 export function isSmtpConfigured() {
@@ -15,6 +23,36 @@ export function isSmtpConfigured() {
     !user.includes("your_smtp_user") &&
     !pass.includes("your_smtp_password")
   )
+}
+
+/**
+ * True if at least one email transport (Brevo HTTPS API or SMTP) is configured
+ */
+export function isEmailConfigured() {
+  return isBrevoApiConfigured() || isSmtpConfigured()
+}
+
+async function sendViaBrevoApi({ fromName, fromEmail, toEmail, subject, html }) {
+  const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      "api-key": process.env.BREVO_API_KEY,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      sender: { name: fromName, email: fromEmail },
+      to: [{ email: toEmail }],
+      subject,
+      htmlContent: html,
+    }),
+    signal: AbortSignal.timeout(15000),
+  })
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "")
+    throw new Error(`Brevo API error (${res.status}): ${errText || res.statusText}`)
+  }
 }
 
 function getTransporter() {
@@ -47,13 +85,14 @@ function getTransporter() {
  */
 export async function sendOTP(toEmail, otp) {
   const fromName = process.env.SMTP_FROM_NAME || "धनदाई रेंटल"
-  const fromEmail = process.env.SMTP_FROM_EMAIL || process.env.SMTP_USER
-
-  const mailOptions = {
-    from: `"${fromName}" <${fromEmail}>`,
-    to: toEmail,
-    subject: "🔐 PIN Reset OTP — धनदाई रेंटल",
-    html: `
+  const smtpUser = process.env.SMTP_USER
+  const fallbackSender =
+    smtpUser && !smtpUser.endsWith("@smtp-brevo.com")
+      ? smtpUser
+      : process.env.OWNER_EMAIL
+  const fromEmail = process.env.SMTP_FROM_EMAIL || fallbackSender
+  const subject = "🔐 PIN Reset OTP — धनदाई रेंटल"
+  const html = `
       <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 32px; background: #f8faf8; border-radius: 16px;">
         <div style="text-align: center; margin-bottom: 24px;">
           <div style="display: inline-block; width: 56px; height: 56px; border-radius: 14px; background: linear-gradient(135deg, #14532d, #22c55e); line-height: 56px; font-size: 28px; color: white;">
@@ -74,10 +113,20 @@ export async function sendOTP(toEmail, otp) {
           If you didn't request this, please ignore this email.
         </p>
       </div>
-    `,
+    `
+
+  // Prefer Brevo HTTPS API (port 443) when configured — Render Free Tier blocks SMTP ports 25/465/587
+  if (isBrevoApiConfigured()) {
+    await sendViaBrevoApi({ fromName, fromEmail, toEmail, subject, html })
+    return
   }
 
-  const info = await getTransporter().sendMail(mailOptions)
+  const info = await getTransporter().sendMail({
+    from: `"${fromName}" <${fromEmail}>`,
+    to: toEmail,
+    subject,
+    html,
+  })
   if (!info?.accepted?.length || info?.rejected?.length) {
     throw new Error("SMTP server rejected the recipient email")
   }
