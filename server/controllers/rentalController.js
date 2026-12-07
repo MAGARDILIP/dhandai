@@ -7,10 +7,15 @@ import {
   calcPartialReturnAmount,
   getTotalPaid,
   getRemaining,
+  buildRateMap,
+  calcDays,
+  resolveItemName,
 } from "../utils/calculations.js"
 import { getDaysLeft, getRentalStatus, getRentalDaysLeft } from "../utils/dateUtils.js"
 import { buildRentalWhatsApp } from "../utils/whatsapp.js"
-import { startOfMonth, endOfMonth } from "date-fns"
+import { registerPdfFonts } from "../utils/pdfFonts.js"
+import { startOfMonth, endOfMonth, format } from "date-fns"
+import PDFDocument from "pdfkit"
 
 /**
  * GET /api/rentals
@@ -638,6 +643,211 @@ export async function getUnpaidRentals(req, res, next) {
         totalUnpaidAmount,
       },
     })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/**
+ * GET /api/rentals/:id/pdf?lang=
+ * Stream a printable A4 PDF ledger receipt for a single rental (mobile/PWA-safe)
+ */
+export async function getRentalLedgerPDF(req, res, next) {
+  try {
+    const lang = req.query.lang || "en"
+    const [rental, settings] = await Promise.all([
+      Rental.findById(req.params.id).populate("customerId", "name phone").lean(),
+      Settings.getSettings(),
+    ])
+
+    if (!rental) {
+      return res.status(404).json({ success: false, message: "Rental not found" })
+    }
+
+    const catalog = settings.itemCatalog || []
+    const rates = rental.lockedRates?.length ? rental.lockedRates : settings.itemRates
+    const rateMap = buildRateMap(rates)
+    const fmtR = (n) => `Rs. ${(n || 0).toLocaleString("en-IN")}`
+    const fmtD = (d) => format(new Date(d), "dd MMM yyyy")
+
+    // Build chronological ledger timeline matching LedgerSheet.jsx
+    const events = [
+      {
+        type: "create",
+        date: new Date(rental.startDate),
+        title: "Rental Created",
+        items: rental.items,
+        amount: rental.estimatedAmount,
+      },
+    ]
+
+    for (const p of rental.payments || []) {
+      events.push({
+        type: "payment",
+        date: new Date(p.date),
+        title: "Payment Received",
+        amount: p.amount,
+        note: p.note,
+      })
+    }
+
+    for (const ret of rental.returnHistory || []) {
+      const daysKept = calcDays(rental.startDate, ret.date)
+      let batchCost = 0
+      const itemsInfo = ret.items.map((ri) => {
+        const cost = ri.qty * daysKept * (rateMap[ri.itemId] || 0)
+        batchCost += cost
+        return { ...ri, daysKept, cost }
+      })
+      const isFinal =
+        rental.status === "returned" &&
+        rental.actualReturnDate &&
+        new Date(ret.date).getTime() === new Date(rental.actualReturnDate).getTime()
+      events.push({
+        type: "return",
+        date: new Date(ret.date),
+        title: isFinal ? "Final Return" : "Partial Return",
+        items: itemsInfo,
+        batchCost,
+      })
+    }
+
+    if (rental.status !== "returned") {
+      const accounted = {}
+      for (const ret of rental.returnHistory || []) {
+        for (const ri of ret.items) {
+          accounted[ri.itemId] = (accounted[ri.itemId] || 0) + ri.qty
+        }
+      }
+      const stillOut = []
+      let stillOutCost = 0
+      for (const item of rental.items) {
+        const remainingQty = item.qty - (accounted[item.itemId] || 0)
+        if (remainingQty > 0) {
+          const expectedDays = calcDays(
+            rental.startDate,
+            item.expectedReturnDate || rental.expectedReturnDate
+          )
+          const actualDays = calcDays(rental.startDate, new Date())
+          const daysToCharge = Math.max(expectedDays, actualDays)
+          const cost = remainingQty * daysToCharge * (rateMap[item.itemId] || 0)
+          stillOutCost += cost
+          stillOut.push({ itemId: item.itemId, qty: remainingQty, daysKept: daysToCharge, cost })
+        }
+      }
+      if (stillOut.length > 0) {
+        events.push({
+          type: "still_out",
+          date: new Date(),
+          title: "Items Still Rented (Live Estimate)",
+          items: stillOut,
+          batchCost: stillOutCost,
+        })
+      }
+    }
+
+    events.sort((a, b) => a.date - b.date)
+
+    const actualIncurred = events
+      .filter((e) => e.type === "return" || e.type === "still_out")
+      .reduce((sum, e) => sum + (e.batchCost || 0), 0)
+    const totalPaid = getTotalPaid(rental.payments)
+    const remaining = Math.max(0, actualIncurred - totalPaid)
+
+    const doc = new PDFDocument({ size: "A4", margin: 40 })
+    const { fontMain, fontBold } = registerPdfFonts(doc)
+
+    const safeSlug = (rental.customerId?.name || "customer")
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 24)
+    const shortId = rental._id.toString().slice(-6)
+    const filename = `dhanadai_ledger_${safeSlug || "receipt"}_${shortId}.pdf`
+
+    res.setHeader("Content-Type", "application/pdf")
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`)
+    doc.pipe(res)
+
+    const pageWidth = doc.page.width - 80
+    const ensureSpace = (needed = 80) => {
+      if (doc.y + needed > doc.page.height - 50) doc.addPage()
+    }
+
+    // Header
+    doc.font(fontBold).fontSize(20).fill("#111827").text(settings.businessName || "धनदाई रेंटल", { align: "center" })
+    doc.font(fontMain).fontSize(12).fill("#6b7280").text(`Rental Ledger — ${fmtD(new Date())}`, { align: "center" })
+    doc.moveDown(0.5)
+    doc.strokeColor("#e5e7eb").lineWidth(1).moveTo(40, doc.y).lineTo(doc.page.width - 40, doc.y).stroke()
+    doc.moveDown(0.6)
+
+    doc.font(fontBold).fontSize(12).fill("#111827").text(rental.customerId?.name || "Customer")
+    if (rental.customerId?.phone) {
+      doc.font(fontMain).fontSize(10).fill("#4b5563").text(`Phone: ${rental.customerId.phone}`)
+    }
+    doc.moveDown(0.75)
+
+    // Timeline Events
+    for (const ev of events) {
+      ensureSpace(70)
+      doc.font(fontMain).fontSize(9).fill("#6b7280").text(fmtD(ev.date))
+      doc
+        .font(fontBold)
+        .fontSize(11)
+        .fill(ev.type === "payment" ? "#16a34a" : "#111827")
+        .text(ev.title)
+
+      if (ev.type === "create") {
+        for (const item of ev.items) {
+          const itemName = resolveItemName(item.itemId, lang, catalog)
+          const due = fmtD(item.expectedReturnDate || rental.expectedReturnDate)
+          doc.font(fontMain).fontSize(9.5).fill("#374151").text(`  • ${item.qty}x ${itemName} (Due: ${due})`)
+        }
+        doc.font(fontBold).fontSize(9.5).fill("#111827").text(`  Original Estimate: ${fmtR(ev.amount)}`)
+      } else if (ev.type === "payment") {
+        const noteSuffix = ev.note ? ` (${ev.note})` : ""
+        doc.font(fontBold).fontSize(10).fill("#16a34a").text(`  +${fmtR(ev.amount)}${noteSuffix}`)
+      } else if (ev.type === "return" || ev.type === "still_out") {
+        for (const item of ev.items) {
+          const itemName = resolveItemName(item.itemId, lang, catalog)
+          const rowY = doc.y
+          doc.font(fontMain).fontSize(9.5).fill("#374151").text(`  • ${item.qty}x ${itemName} (${item.daysKept}d)`, 40, rowY, {
+            width: pageWidth * 0.7,
+          })
+          doc.font(fontMain).fontSize(9.5).fill("#111827").text(fmtR(item.cost), 40 + pageWidth * 0.7, rowY, {
+            width: pageWidth * 0.3,
+            align: "right",
+          })
+        }
+        doc.font(fontBold).fontSize(9.5).fill("#111827").text(`Rent Incurred: ${fmtR(ev.batchCost)}`, { align: "right" })
+      }
+      doc.moveDown(0.5)
+    }
+
+    // Billing Summary Box
+    ensureSpace(115)
+    doc.moveDown(0.3)
+    const boxY = doc.y
+    doc.roundedRect(40, boxY, pageWidth, 95, 5).fillAndStroke("#f9fafb", "#d1d5db")
+    doc.font(fontBold).fontSize(11).fill("#111827").text("Billing Summary", 52, boxY + 10)
+
+    const summaryRows = [
+      ["Original Estimate", fmtR(rental.estimatedAmount), "#4b5563"],
+      ["Actual Rent Incurred", fmtR(actualIncurred), "#111827"],
+      ["Total Paid", fmtR(totalPaid), "#16a34a"],
+      [remaining > 0 ? "Remaining Balance" : "Refund / Overpaid", fmtR(remaining), remaining > 0 ? "#dc2626" : "#111827"],
+    ]
+
+    summaryRows.forEach(([label, val, color], idx) => {
+      const y = boxY + 30 + idx * 15
+      const font = idx === summaryRows.length - 1 ? fontBold : fontMain
+      doc.font(font).fontSize(10).fill("#374151").text(label, 52, y, { width: pageWidth * 0.6 })
+      doc.font(font).fontSize(10).fill(color).text(val, 52 + pageWidth * 0.6, y, {
+        width: pageWidth * 0.4 - 24,
+        align: "right",
+      })
+    })
+
+    doc.end()
   } catch (error) {
     next(error)
   }

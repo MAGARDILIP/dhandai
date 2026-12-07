@@ -7,6 +7,8 @@ export const getHistory = (params = {}) =>
   api.get("/rentals/history", { params })
 export const getUnpaidRentals = () => api.get("/rentals/unpaid")
 export const getRentalById = (id) => api.get(`/rentals/${id}`)
+export const downloadRentalLedgerPDF = (id, lang = "en") =>
+  api.get(`/rentals/${id}/pdf?lang=${lang}`, { responseType: "blob" })
 export const createRental = (data) => api.post("/rentals", data)
 export const extendRental = (id, payload) =>
   api.put(`/rentals/${id}/extend`, payload)

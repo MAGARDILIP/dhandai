@@ -23,6 +23,20 @@ export function getItemName(item, lang = "en") {
 }
 
 /**
+ * Resolve item display name by ID from Settings.itemCatalog, falling back to DEFAULT_ITEMS.
+ */
+export function resolveItemName(itemId, lang = "en", catalog = []) {
+  const catItem = catalog?.find((c) => c.itemId === itemId)
+  if (catItem) {
+    if (lang === "mr") return catItem.nameMr || catItem.nameEn
+    if (lang === "hi") return catItem.nameHi || catItem.nameEn
+    return catItem.nameEn
+  }
+  const itemDef = DEFAULT_ITEMS.find((d) => d.id === itemId)
+  return itemDef ? getItemName(itemDef, lang) : itemId
+}
+
+/**
  * Build rate map: merge defaults with DB-stored custom rates
  * @param {Array} customRates - [{itemId, rate}] from Settings.itemRates
  * @returns {Object} { itemId: rate }

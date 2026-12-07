@@ -1,15 +1,10 @@
 import Rental from "../models/Rental.js"
 import Customer from "../models/Customer.js"
 import Settings from "../models/Settings.js"
-import { getTotalPaid, DEFAULT_ITEMS, getItemName, buildRateMap, calcDays } from "../utils/calculations.js"
+import { getTotalPaid, buildRateMap, calcDays, resolveItemName } from "../utils/calculations.js"
+import { registerPdfFonts } from "../utils/pdfFonts.js"
 import { startOfMonth, endOfMonth, format } from "date-fns"
 import PDFDocument from "pdfkit"
-import { fileURLToPath } from "url"
-import path from "path"
-
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
-const FONT_DIR = path.join(__dirname, "..", "fonts")
 
 /**
  * GET /api/reports/monthly?month=&year=
@@ -283,17 +278,7 @@ export async function getMonthlyPDF(req, res, next) {
     const doc = new PDFDocument({ size: "A4", margin: 40 })
 
     // Register Devanagari fonts — ALWAYS use them since customer names are in Marathi/Hindi
-    // Noto Sans Devanagari handles Latin characters too, so it works for all languages
-    let fontMain = "Helvetica"
-    let fontBold = "Helvetica-Bold"
-    try {
-      doc.registerFont("Deva", path.join(FONT_DIR, "NotoSansDevanagari-Regular.ttf"))
-      doc.registerFont("DevaBold", path.join(FONT_DIR, "NotoSansDevanagari-Bold.ttf"))
-      fontMain = "Deva"
-      fontBold = "DevaBold"
-    } catch {
-      // Fallback: use built-in Helvetica if fonts missing
-    }
+    const { fontMain, fontBold } = registerPdfFonts(doc)
 
     // Set headers
     const filename = `dhanadai_report_${year}_${String(month).padStart(2, "0")}.pdf`
@@ -351,15 +336,7 @@ export async function getMonthlyPDF(req, res, next) {
       // Table rows
       itemBreakdown.forEach((item, i) => {
         const rowY = doc.y
-        // Try catalog first, then DEFAULT_ITEMS
-        const catItem = settings.itemCatalog?.find((c) => c.itemId === item.itemId)
-        const itemDef = DEFAULT_ITEMS.find((d) => d.id === item.itemId)
-        let name = item.itemId
-        if (catItem) {
-          name = lang === "mr" ? (catItem.nameMr || catItem.nameEn) : lang === "hi" ? (catItem.nameHi || catItem.nameEn) : catItem.nameEn
-        } else if (itemDef) {
-          name = getItemName(itemDef, lang)
-        }
+        const name = resolveItemName(item.itemId, lang, settings.itemCatalog)
 
         if (i % 2 === 1) doc.rect(tableX, rowY, pageWidth, 20).fill("#f9fafb")
         doc.fill("#111827").font(fontMain).fontSize(9)

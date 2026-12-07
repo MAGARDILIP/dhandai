@@ -1,18 +1,13 @@
 import { useState } from "react"
-import { Printer, Share2, X, Check } from "lucide-react"
+import { Printer, Share2, Download, X, Check } from "lucide-react"
 import { getItemName, formatINR } from "../utils/items"
-
-function escapeHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
-}
+import { downloadRentalLedgerPDF } from "../api/rentalApi"
+import { downloadBlob } from "../utils/download"
 
 export default function LedgerSheet({ rental, onClose, language, catalog }) {
   const [sharedOk, setSharedOk] = useState(false)
+  const [downloadingPdf, setDownloadingPdf] = useState(false)
+  const [pdfError, setPdfError] = useState("")
 
   const getRate = (itemId) => {
     if (rental.lockedRates) {
@@ -113,108 +108,33 @@ export default function LedgerSheet({ rental, onClose, language, catalog }) {
   const formatDate = (d) =>
     new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
 
+  const downloadPdf = async () => {
+    setDownloadingPdf(true)
+    setPdfError("")
+    try {
+      const res = await downloadRentalLedgerPDF(rental._id, language)
+      const shortId = String(rental._id || "").slice(-6)
+      downloadBlob(res.data, "application/pdf", `dhanadai_ledger_${shortId || "receipt"}.pdf`)
+    } catch {
+      setPdfError("PDF download requires internet connection")
+    } finally {
+      setDownloadingPdf(false)
+    }
+  }
+
   const printLedger = () => {
-    const eventsHtml = events
-      .map((ev) => {
-        let details = ""
-        if (ev.type === "create") {
-          const rows = ev.items
-            .map(
-              (item) =>
-                `<div>• ${item.qty}x ${escapeHtml(getItemName(item.itemId, language, catalog))} (Due: ${escapeHtml(new Date(item.expectedReturnDate).toLocaleDateString("en-IN"))})</div>`
-            )
-            .join("")
-          details = `<div class="box">${rows}<div class="bold">Original Estimate: ${escapeHtml(formatINR(ev.amount))}</div></div>`
-        } else if (ev.type === "payment") {
-          details = `<div class="paid">+${escapeHtml(formatINR(ev.amount))}${ev.note ? ` <span>(${escapeHtml(ev.note)})</span>` : ""}</div>`
-        } else if (ev.type === "return" || ev.type === "still_out") {
-          const rows = ev.items
-            .map(
-              (item) =>
-                `<div class="row"><span>• ${item.qty}x ${escapeHtml(getItemName(item.itemId, language, catalog))} (Kept ${item.daysKept} days)</span><span>${escapeHtml(formatINR(item.cost))}</span></div>`
-            )
-            .join("")
-          details = `<div class="box">${rows}<div class="sub-total">Rent Incurred: ${escapeHtml(formatINR(ev.batchCost))}</div></div>`
-        }
-        return `
-          <div class="event">
-            <div class="date">${escapeHtml(formatDate(ev.date))}</div>
-            <div class="title">${escapeHtml(ev.title)}</div>
-            ${details}
-          </div>`
-      })
-      .join("")
+    const isStandalone =
+      window.matchMedia?.("(display-mode: standalone)")?.matches ||
+      window.navigator.standalone === true
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
 
-    const receiptHtml = `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ledger - ${escapeHtml(rental.customerId?.name || "Customer")}</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 20px; line-height: 1.4; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 16px; }
-    .header h2 { margin: 0 0 4px; font-size: 20px; }
-    .muted { color: #64748b; font-size: 13px; }
-    .event { border-left: 2px solid #cbd5e1; padding-left: 12px; margin-bottom: 14px; page-break-inside: avoid; }
-    .date { font-size: 12px; color: #64748b; font-weight: 600; }
-    .title { font-weight: 700; font-size: 15px; margin: 2px 0 4px; }
-    .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; font-size: 13px; }
-    .row { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 3px; }
-    .sub-total { border-top: 1px dashed #cbd5e1; margin-top: 6px; padding-top: 4px; text-align: right; font-weight: 700; }
-    .paid { color: #16a34a; font-weight: 700; font-size: 14px; }
-    .bold { font-weight: 600; margin-top: 4px; }
-    .summary { margin-top: 20px; padding: 14px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; page-break-inside: avoid; }
-    .summary h3 { margin: 0 0 10px; font-size: 15px; border-bottom: 1px solid #cbd5e1; padding-bottom: 6px; }
-    .summary-total { border-top: 1px solid #cbd5e1; margin-top: 8px; padding-top: 8px; font-weight: 700; font-size: 16px; }
-    .danger { color: #dc2626; }
-    .print-bar { margin-bottom: 16px; text-align: right; }
-    .print-bar button { padding: 8px 16px; background: #166534; color: #fff; border: none; border-radius: 6px; font-size: 14px; font-weight: 600; cursor: pointer; }
-    @media print { .print-bar { display: none; } body { margin: 10px; } }
-  </style>
-</head>
-<body>
-  <div class="print-bar"><button onclick="window.print()">Print / Save PDF</button></div>
-  <div class="header">
-    <div>
-      <h2>धनदाई रेंटल — Ledger</h2>
-      <div><strong>${escapeHtml(rental.customerId?.name || "")}</strong></div>
-      <div class="muted">${escapeHtml(rental.customerId?.phone || "")}</div>
-    </div>
-    <div class="muted">${escapeHtml(formatDate(new Date()))}</div>
-  </div>
-  ${eventsHtml}
-  <div class="summary">
-    <h3>Billing Summary</h3>
-    <div class="row"><span class="muted">Original Estimate</span><span>${escapeHtml(formatINR(rental.estimatedAmount))}</span></div>
-    <div class="row"><span class="muted">Actual Rent Incurred</span><span class="bold">${escapeHtml(formatINR(actualIncurred))}</span></div>
-    <div class="row"><span class="muted">Total Paid</span><span class="paid">${escapeHtml(formatINR(totalPaid))}</span></div>
-    <div class="row summary-total">
-      <span>${remaining > 0 ? "Remaining Balance" : "Refund / Overpaid"}</span>
-      <span class="${remaining > 0 ? "danger" : ""}">${escapeHtml(formatINR(remaining))}</span>
-    </div>
-  </div>
-</body>
-</html>`
-
-    // Opening a dedicated tab breaks out of Android standalone PWA shell where window.print() is often a no-op
-    const printWin = window.open("", "_blank")
-    if (printWin) {
-      printWin.document.open()
-      printWin.document.write(receiptHtml)
-      printWin.document.close()
-      setTimeout(() => {
-        try {
-          printWin.focus()
-          printWin.print()
-        } catch {
-          // User can tap the in-page Print / Save PDF button if auto-print is blocked
-        }
-      }, 250)
+    // Mobile browsers & standalone PWAs block/fail on window.print() for fixed sheets;
+    // download the server-generated A4 PDF receipt instead so native Print/Save/Share work.
+    if (isStandalone || isMobile) {
+      downloadPdf()
       return
     }
 
-    // Fallback to in-page print if popup was blocked
     window.print()
   }
 
@@ -283,7 +203,10 @@ export default function LedgerSheet({ rental, onClose, language, catalog }) {
             <button className="btn btn-outline" style={{ padding: "0.5rem" }} onClick={shareLedger} title="Share / Copy Ledger">
               {sharedOk ? <Check size={18} color="var(--color-success)" /> : <Share2 size={18} />}
             </button>
-            <button className="btn btn-outline" style={{ padding: "0.5rem" }} onClick={printLedger} title="Print / Save PDF">
+            <button className="btn btn-outline" style={{ padding: "0.5rem" }} onClick={downloadPdf} disabled={downloadingPdf} title="Download PDF">
+              {downloadingPdf ? <div className="spinner" style={{ width: "18px", height: "18px", borderWidth: "2px" }} /> : <Download size={18} />}
+            </button>
+            <button className="btn btn-outline" style={{ padding: "0.5rem" }} onClick={printLedger} disabled={downloadingPdf} title="Print / Save PDF">
               <Printer size={18} />
             </button>
             <button className="btn btn-outline" style={{ padding: "0.5rem", border: "none" }} onClick={onClose}>
@@ -291,6 +214,12 @@ export default function LedgerSheet({ rental, onClose, language, catalog }) {
             </button>
           </div>
         </div>
+
+        {pdfError && (
+          <p style={{ color: "var(--color-danger)", fontSize: "0.8125rem", marginBottom: "0.5rem" }}>
+            {pdfError}
+          </p>
+        )}
 
         <div className="ledger-scroll" style={{ overflowY: "auto", flex: 1, paddingBottom: "1rem" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>

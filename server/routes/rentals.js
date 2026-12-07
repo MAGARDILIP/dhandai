@@ -5,6 +5,7 @@ import {
   getHistory,
   getUnpaidRentals,
   getRentalById,
+  getRentalLedgerPDF,
   createRental,
   extendRental,
   returnRental,
@@ -18,6 +19,7 @@ router.get("/", getAllRentals)
 router.get("/dashboard", getDashboard)
 router.get("/history", getHistory)
 router.get("/unpaid", getUnpaidRentals)
+router.get("/:id/pdf", getRentalLedgerPDF)
 router.get("/:id", getRentalById)
 router.post("/", createRental)
 router.put("/:id/extend", extendRental)
