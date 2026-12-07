@@ -1,8 +1,19 @@
 import { useState } from "react"
-import { Printer, X } from "lucide-react"
+import { Printer, Share2, X, Check } from "lucide-react"
 import { getItemName, formatINR } from "../utils/items"
 
-export default function LedgerSheet({ rental, onClose, t, language, catalog }) {
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
+
+export default function LedgerSheet({ rental, onClose, language, catalog }) {
+  const [sharedOk, setSharedOk] = useState(false)
+
   const getRate = (itemId) => {
     if (rental.lockedRates) {
       const locked = rental.lockedRates.find(lr => lr.itemId === itemId)
@@ -99,7 +110,111 @@ export default function LedgerSheet({ rental, onClose, t, language, catalog }) {
   // Sort events chronologically
   events.sort((a, b) => a.date - b.date)
 
+  const formatDate = (d) =>
+    new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
+
   const printLedger = () => {
+    const eventsHtml = events
+      .map((ev) => {
+        let details = ""
+        if (ev.type === "create") {
+          const rows = ev.items
+            .map(
+              (item) =>
+                `<div>• ${item.qty}x ${escapeHtml(getItemName(item.itemId, language, catalog))} (Due: ${escapeHtml(new Date(item.expectedReturnDate).toLocaleDateString("en-IN"))})</div>`
+            )
+            .join("")
+          details = `<div class="box">${rows}<div class="bold">Original Estimate: ${escapeHtml(formatINR(ev.amount))}</div></div>`
+        } else if (ev.type === "payment") {
+          details = `<div class="paid">+${escapeHtml(formatINR(ev.amount))}${ev.note ? ` <span>(${escapeHtml(ev.note)})</span>` : ""}</div>`
+        } else if (ev.type === "return" || ev.type === "still_out") {
+          const rows = ev.items
+            .map(
+              (item) =>
+                `<div class="row"><span>• ${item.qty}x ${escapeHtml(getItemName(item.itemId, language, catalog))} (Kept ${item.daysKept} days)</span><span>${escapeHtml(formatINR(item.cost))}</span></div>`
+            )
+            .join("")
+          details = `<div class="box">${rows}<div class="sub-total">Rent Incurred: ${escapeHtml(formatINR(ev.batchCost))}</div></div>`
+        }
+        return `
+          <div class="event">
+            <div class="date">${escapeHtml(formatDate(ev.date))}</div>
+            <div class="title">${escapeHtml(ev.title)}</div>
+            ${details}
+          </div>`
+      })
+      .join("")
+
+    const receiptHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ledger - ${escapeHtml(rental.customerId?.name || "Customer")}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 20px; line-height: 1.4; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #e2e8f0; padding-bottom: 12px; margin-bottom: 16px; }
+    .header h2 { margin: 0 0 4px; font-size: 20px; }
+    .muted { color: #64748b; font-size: 13px; }
+    .event { border-left: 2px solid #cbd5e1; padding-left: 12px; margin-bottom: 14px; page-break-inside: avoid; }
+    .date { font-size: 12px; color: #64748b; font-weight: 600; }
+    .title { font-weight: 700; font-size: 15px; margin: 2px 0 4px; }
+    .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+    .row { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 3px; }
+    .sub-total { border-top: 1px dashed #cbd5e1; margin-top: 6px; padding-top: 4px; text-align: right; font-weight: 700; }
+    .paid { color: #16a34a; font-weight: 700; font-size: 14px; }
+    .bold { font-weight: 600; margin-top: 4px; }
+    .summary { margin-top: 20px; padding: 14px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; page-break-inside: avoid; }
+    .summary h3 { margin: 0 0 10px; font-size: 15px; border-bottom: 1px solid #cbd5e1; padding-bottom: 6px; }
+    .summary-total { border-top: 1px solid #cbd5e1; margin-top: 8px; padding-top: 8px; font-weight: 700; font-size: 16px; }
+    .danger { color: #dc2626; }
+    .print-bar { margin-bottom: 16px; text-align: right; }
+    .print-bar button { padding: 8px 16px; background: #166534; color: #fff; border: none; border-radius: 6px; font-size: 14px; font-weight: 600; cursor: pointer; }
+    @media print { .print-bar { display: none; } body { margin: 10px; } }
+  </style>
+</head>
+<body>
+  <div class="print-bar"><button onclick="window.print()">Print / Save PDF</button></div>
+  <div class="header">
+    <div>
+      <h2>धनदाई रेंटल — Ledger</h2>
+      <div><strong>${escapeHtml(rental.customerId?.name || "")}</strong></div>
+      <div class="muted">${escapeHtml(rental.customerId?.phone || "")}</div>
+    </div>
+    <div class="muted">${escapeHtml(formatDate(new Date()))}</div>
+  </div>
+  ${eventsHtml}
+  <div class="summary">
+    <h3>Billing Summary</h3>
+    <div class="row"><span class="muted">Original Estimate</span><span>${escapeHtml(formatINR(rental.estimatedAmount))}</span></div>
+    <div class="row"><span class="muted">Actual Rent Incurred</span><span class="bold">${escapeHtml(formatINR(actualIncurred))}</span></div>
+    <div class="row"><span class="muted">Total Paid</span><span class="paid">${escapeHtml(formatINR(totalPaid))}</span></div>
+    <div class="row summary-total">
+      <span>${remaining > 0 ? "Remaining Balance" : "Refund / Overpaid"}</span>
+      <span class="${remaining > 0 ? "danger" : ""}">${escapeHtml(formatINR(remaining))}</span>
+    </div>
+  </div>
+</body>
+</html>`
+
+    // Opening a dedicated tab breaks out of Android standalone PWA shell where window.print() is often a no-op
+    const printWin = window.open("", "_blank")
+    if (printWin) {
+      printWin.document.open()
+      printWin.document.write(receiptHtml)
+      printWin.document.close()
+      setTimeout(() => {
+        try {
+          printWin.focus()
+          printWin.print()
+        } catch {
+          // User can tap the in-page Print / Save PDF button if auto-print is blocked
+        }
+      }, 250)
+      return
+    }
+
+    // Fallback to in-page print if popup was blocked
     window.print()
   }
 
@@ -107,6 +222,51 @@ export default function LedgerSheet({ rental, onClose, t, language, catalog }) {
   const actualIncurred = events.filter(e => e.type === "return" || e.type === "still_out").reduce((s, e) => s + (e.batchCost || 0), 0)
   const totalPaid = rental.totalPaid || (rental.payments || []).reduce((s, p) => s + p.amount, 0)
   const remaining = Math.max(0, actualIncurred - totalPaid)
+
+  const shareLedger = async () => {
+    const lines = [
+      `धनदाई रेंटल — Ledger`,
+      `Customer: ${rental.customerId?.name || ""} (${rental.customerId?.phone || ""})`,
+      `---`,
+      ...events.map((ev) => {
+        if (ev.type === "payment") {
+          return `${formatDate(ev.date)}: Paid +${formatINR(ev.amount)}${ev.note ? ` (${ev.note})` : ""}`
+        }
+        if (ev.type === "return" || ev.type === "still_out") {
+          const itemStr = ev.items
+            .map((i) => `${i.qty}x ${getItemName(i.itemId, language, catalog)} (${i.daysKept}d) = ${formatINR(i.cost)}`)
+            .join(", ")
+          return `${formatDate(ev.date)} [${ev.title}]: ${itemStr} | Rent: ${formatINR(ev.batchCost)}`
+        }
+        return `${formatDate(ev.date)}: ${ev.title} (Est: ${formatINR(ev.amount)})`
+      }),
+      `---`,
+      `Actual Rent Incurred: ${formatINR(actualIncurred)}`,
+      `Total Paid: ${formatINR(totalPaid)}`,
+      `${remaining > 0 ? "Remaining Balance" : "Overpaid"}: ${formatINR(remaining)}`,
+    ].join("\n")
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Ledger - ${rental.customerId?.name || "Customer"}`,
+          text: lines,
+        })
+        return
+      } catch {
+        // Ignore user cancellation or share unsupported fallback
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(lines)
+      setSharedOk(true)
+      setTimeout(() => setSharedOk(false), 2000)
+    } catch {
+      // Fallback: open printable view
+      printLedger()
+    }
+  }
 
   return (
     <>
@@ -120,7 +280,10 @@ export default function LedgerSheet({ rental, onClose, t, language, catalog }) {
             <div style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)" }}>{rental.customerId?.phone}</div>
           </div>
           <div style={{ display: "flex", gap: "0.5rem" }}>
-            <button className="btn btn-outline" style={{ padding: "0.5rem" }} onClick={printLedger}>
+            <button className="btn btn-outline" style={{ padding: "0.5rem" }} onClick={shareLedger} title="Share / Copy Ledger">
+              {sharedOk ? <Check size={18} color="var(--color-success)" /> : <Share2 size={18} />}
+            </button>
+            <button className="btn btn-outline" style={{ padding: "0.5rem" }} onClick={printLedger} title="Print / Save PDF">
               <Printer size={18} />
             </button>
             <button className="btn btn-outline" style={{ padding: "0.5rem", border: "none" }} onClick={onClose}>
@@ -197,16 +360,17 @@ export default function LedgerSheet({ rental, onClose, t, language, catalog }) {
           </div>
         </div>
         
-        {/* CSS for print logic */}
+        {/* CSS for in-page print fallback */}
         <style dangerouslySetInnerHTML={{__html: `
           @media print {
-            body, html, #root { height: auto !important; overflow: visible !important; background: white !important; }
+            body, html, #root { height: auto !important; overflow: visible !important; background: white !important; display: block !important; }
             body * { visibility: hidden; }
             .ledger-sheet, .ledger-sheet * { visibility: visible; }
             .ledger-sheet { 
-              position: absolute !important; 
+              position: fixed !important; 
               left: 0 !important; 
               top: 0 !important; 
+              bottom: auto !important;
               width: 100% !important; 
               height: auto !important; 
               max-height: none !important;
@@ -214,6 +378,8 @@ export default function LedgerSheet({ rental, onClose, t, language, catalog }) {
               background: white !important;
               box-shadow: none !important;
               transform: none !important;
+              animation: none !important;
+              border-radius: 0 !important;
             }
             .ledger-scroll {
               overflow: visible !important;

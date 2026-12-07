@@ -2,6 +2,7 @@ import { useState, useEffect } from "react"
 import { useLanguage } from "../context/LanguageContext"
 import { getMonthlyReport, downloadMonthlyPDF } from "../api/reportApi"
 import { getItemName, formatINR } from "../utils/items"
+import { downloadBlob } from "../utils/download"
 import { getSettings } from "../api/settingsApi"
 import { Download, TrendingUp, Users, Package, IndianRupee, FileText } from "lucide-react"
 
@@ -38,12 +39,11 @@ export default function ReportsScreen() {
     setError("")
     try {
       const res = await downloadMonthlyPDF(month, year, language)
-      const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/pdf" }))
-      const a = document.createElement("a")
-      a.href = url
-      a.download = `dhanadai_report_${year}_${String(month).padStart(2, "0")}.pdf`
-      a.click()
-      window.URL.revokeObjectURL(url)
+      downloadBlob(
+        res.data,
+        "application/pdf",
+        `dhanadai_report_${year}_${String(month).padStart(2, "0")}.pdf`
+      )
     } catch { setError(t("error.network") || "Download failed") }
     setDownloading("")
   }
